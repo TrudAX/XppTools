@@ -801,6 +801,7 @@ public class DEVIntegMessageTypeTableOutbound extends common
 		<AxTableField xmlns=""
 			i:type="AxTableFieldContainer">
 			<Name>QueryPacked</Name>
+			<ExtendedDataType>SysQueryablePacked</ExtendedDataType>
 			<HelpText>Packed query value</HelpText>
 			<Label>Packed query</Label>
 		</AxTableField>

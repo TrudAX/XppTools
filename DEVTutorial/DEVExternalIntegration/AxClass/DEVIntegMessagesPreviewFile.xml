@@ -186,7 +186,6 @@ public class DEVIntegMessagesPreviewFile extends RunBaseBatch implements BatchRe
     public static void main(Args _args)
     {
         DEVIntegMessagesPreviewFile    runObject = DEVIntegMessagesPreviewFile::construct();
-        QueryBuildDataSource  qbds;
         ;
         if (_args.dataset() != tablenum(DEVIntegExportDocumentLog))
         {
