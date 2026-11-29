@@ -12,6 +12,7 @@ public class DEVIntegExportBulkBase extends RunBaseBatch implements BatchRetryab
     DialogField                    dlgIsTestRun;
 
     DEVIntegAzureStorageConnectionHelper   azureStorageConnectionHelper;
+    DEVIntegAzureBlobConnectionHelper      azureBlobConnectionHelper;
     DEVIntegConnectionHelperSFTP           integConnectionHelperSFTP;
 
     DEVIntegMessageTypeTableOutbound       messageTypeTableOutbound;
@@ -244,6 +245,7 @@ public class DEVIntegExportBulkBase extends RunBaseBatch implements BatchRetryab
     public void finalizeExport()
     {
         azureStorageConnectionHelper = null;
+        azureBlobConnectionHelper    = null;
 
         if (integConnectionHelperSFTP)
         {
@@ -375,12 +377,12 @@ public class DEVIntegExportBulkBase extends RunBaseBatch implements BatchRetryab
 				<Source><![CDATA[
     public void  writeFileAzureBlob(FileName  _fileName, System.IO.MemoryStream  _fileDataStream)
     {
-        if (! azureStorageConnectionHelper)
+        if (! azureBlobConnectionHelper)
         {
-            azureStorageConnectionHelper = this.getAzureStorageConnectionHelper();
-            azureStorageConnectionHelper.connect();
+            azureBlobConnectionHelper = this.getAzureBlobConnectionHelper();
+            azureBlobConnectionHelper.connect();
         }
-        azureStorageConnectionHelper.createFileInDirectory(_fileName, messageTypeTableOutbound.OutputFolder, _fileDataStream);
+        azureBlobConnectionHelper.createFileInDirectory(_fileName, messageTypeTableOutbound.OutputFolder, _fileDataStream);
     }
 
 ]]></Source>
@@ -437,12 +439,36 @@ public class DEVIntegExportBulkBase extends RunBaseBatch implements BatchRetryab
         {
             throw error(strFmt("Can't find an Enabled message type for %1 type", messageTypeIdOutbound));
         }
-        if (messageTypeTableOutbound.connectionType().ConnectionTypeResource != DEVIntegConnectionTypeResource::AzureFileShare && messageTypeTableOutbound.connectionType().ConnectionTypeResource != DEVIntegConnectionTypeResource::AzureBlob)
+        if (messageTypeTableOutbound.connectionType().ConnectionTypeResource != DEVIntegConnectionTypeResource::AzureFileShare)
         {
-            throw error(strFmt("Message type %1 should have %2 or %3 connection(but %4 used)",
-                    messageTypeTableOutbound.MessageTypeIdOutbound, DEVIntegConnectionTypeResource::AzureFileShare, DEVIntegConnectionTypeResource::AzureBlob, messageTypeTableOutbound.connectionType().ConnectionTypeResource));
+            throw error(strFmt("Message type %1 should have %2 connection(but %3 used)",
+                    messageTypeTableOutbound.MessageTypeIdOutbound, DEVIntegConnectionTypeResource::AzureFileShare, messageTypeTableOutbound.connectionType().ConnectionTypeResource));
         }
         res = DEVIntegAzureStorageConnectionHelper::constructOutbound(messageTypeTableOutbound);
+
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>getAzureBlobConnectionHelper</Name>
+				<Source><![CDATA[
+    public DEVIntegAzureBlobConnectionHelper getAzureBlobConnectionHelper()
+    {
+        DEVIntegAzureBlobConnectionHelper res;
+
+        messageTypeTableOutbound = DEVIntegMessageTypeTableOutbound::find(messageTypeIdOutbound);
+        if (! messageTypeTableOutbound.IsEnabled)
+        {
+            throw error(strFmt("Can't find an Enabled message type for %1 type", messageTypeIdOutbound));
+        }
+        if (messageTypeTableOutbound.connectionType().ConnectionTypeResource != DEVIntegConnectionTypeResource::AzureBlob)
+        {
+            throw error(strFmt("Message type %1 should have %2 connection(but %3 used)",
+                    messageTypeTableOutbound.MessageTypeIdOutbound, DEVIntegConnectionTypeResource::AzureBlob, messageTypeTableOutbound.connectionType().ConnectionTypeResource));
+        }
+        res = DEVIntegAzureBlobConnectionHelper::constructOutbound(messageTypeTableOutbound);
 
         return res;
     }
