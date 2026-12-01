@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AxClass xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+	<Name>DEVIntegParquetSqlRestore</Name>
+	<SourceCode>
+		<Declaration><![CDATA[
+/// <summary>
+/// Inserts the rows of a Parquet file into a SQL table: row group by row group with SqlBulkCopy, all in one transaction,
+/// so an error (for example a duplicate RecId) leaves the table as it was. Rows are inserted as they are in the file,
+/// RecId included; the X++ record caches of the table are not flushed.
+/// </summary>
+/// <remarks>
+/// A file that an outbound message type exported to its Azure blob container or file share:
+///     DEVIntegParquetSqlRestore::restoreFromOutboundFile('CustGroupExport', 'CustGroup_20260101_120000.parquet', 'CUSTGROUP_COPY');
+/// Any Parquet stream:
+///     DEVIntegParquetSqlRestore::restoreFromStream(fileStream, 'CUSTGROUP_COPY');
+/// </remarks>
+public class DEVIntegParquetSqlRestore
+{
+}
+]]></Declaration>
+		<Methods>
+			<Method>
+				<Name>restoreFromStream</Name>
+				<Source><![CDATA[
+    public static int64 restoreFromStream(System.IO.Stream _parquetStream, str _sqlTableName)
+    {
+        DEVIntegParquetReader           parquetReader = DEVIntegParquetReader::construct();
+        DEVIntegSqlDataTableHelper      sqlHelper = DEVIntegSqlDataTableHelper::construct();
+        System.Diagnostics.Stopwatch    readTime = new System.Diagnostics.Stopwatch();
+        System.Diagnostics.Stopwatch    insertTime = new System.Diagnostics.Stopwatch();
+        System.Data.DataTable           dataTable;
+        System.Data.DataRowCollection   dataRows;
+        int64                           rowCount;
+        int                             rowGroup;
+
+        readTime.Start();
+        parquetReader.open(_parquetStream);
+        readTime.Stop();
+
+        try
+        {
+            sqlHelper.beginInsert(_sqlTableName);
+
+            for (rowGroup = 1; rowGroup <= parquetReader.rowGroupCount(); rowGroup++)
+            {
+                readTime.Start();
+                dataTable = parquetReader.readRowGroup(rowGroup);
+                readTime.Stop();
+
+                insertTime.Start();
+                sqlHelper.insertRows(dataTable);
+                insertTime.Stop();
+
+                dataRows = dataTable.Rows;
+                rowCount += dataRows.Count;
+                dataTable = null;
+            }
+
+            insertTime.Start();
+            sqlHelper.commitInsert();
+            insertTime.Stop();
+        }
+        catch (Exception::CLRError)
+        {
+            throw error(DEVIntegSqlDataTableHelper::lastClrErrorMessage());
+        }
+        finally
+        {
+            sqlHelper.close();
+        }
+
+        info(strFmt("%1 rows restored into %2: Parquet read %3 s, SQL insert %4 s",
+            rowCount, _sqlTableName, num2Str(readTime.ElapsedMilliseconds / 1000, 0, 1, 1, 0), num2Str(insertTime.ElapsedMilliseconds / 1000, 0, 1, 1, 0)));
+
+        return rowCount;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readOutboundFile</Name>
+				<Source><![CDATA[
+    public static System.IO.MemoryStream readOutboundFile(DEVIntegMessageTypeTableOutbound _messageTypeTableOutbound, Filename _fileName)
+    {
+        DEVIntegTmpFiles                        fileRef;
+        DEVIntegAzureBlobConnectionHelper       blobHelper;
+        DEVIntegAzureStorageConnectionHelper    fileShareHelper;
+        System.IO.MemoryStream                  res;
+
+        fileRef.FolderName = _messageTypeTableOutbound.OutputFolder;
+        fileRef.FileName = _fileName;
+
+        switch (_messageTypeTableOutbound.connectionType().ConnectionTypeResource)
+        {
+            case DEVIntegConnectionTypeResource::AzureBlob:
+                blobHelper = DEVIntegAzureBlobConnectionHelper::constructOutbound(_messageTypeTableOutbound);
+                blobHelper.connect();
+                res = blobHelper.readFile(fileRef);
+                break;
+
+            case DEVIntegConnectionTypeResource::AzureFileShare:
+                fileShareHelper = DEVIntegAzureStorageConnectionHelper::constructOutbound(_messageTypeTableOutbound);
+                fileShareHelper.connect();
+                res = fileShareHelper.readFile(fileRef);
+                break;
+
+            default:
+                throw error(strFmt("Connection type %1 is not supported", _messageTypeTableOutbound.connectionType().ConnectionTypeResource));
+        }
+
+        if (CLRInterop::isNull(res))
+        {
+            throw error(strFmt("File %1 is not found in folder %2", _fileName, fileRef.FolderName));
+        }
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>restoreFromOutboundFile</Name>
+				<Source><![CDATA[
+    public static int64 restoreFromOutboundFile(DEVIntegMessageTypeIdOutbound _messageTypeIdOutbound, Filename _fileName, str _sqlTableName)
+    {
+        DEVIntegMessageTypeTableOutbound    messageTypeTableOutbound = DEVIntegMessageTypeTableOutbound::find(_messageTypeIdOutbound);
+        System.Diagnostics.Stopwatch        downloadTime = System.Diagnostics.Stopwatch::StartNew();
+        System.IO.MemoryStream              fileStream;
+
+        if (!messageTypeTableOutbound)
+        {
+            throw error(strFmt("Message type %1 is not found", _messageTypeIdOutbound));
+        }
+
+        fileStream = DEVIntegParquetSqlRestore::readOutboundFile(messageTypeTableOutbound, _fileName);
+        downloadTime.Stop();
+        info(strFmt("File %1 (%2 bytes) downloaded in %3 s", _fileName, fileStream.Length, num2Str(downloadTime.ElapsedMilliseconds / 1000, 0, 1, 1, 0)));
+
+        return DEVIntegParquetSqlRestore::restoreFromStream(fileStream, _sqlTableName);
+    }
+
+]]></Source>
+			</Method>
+		</Methods>
+	</SourceCode>
+</AxClass>

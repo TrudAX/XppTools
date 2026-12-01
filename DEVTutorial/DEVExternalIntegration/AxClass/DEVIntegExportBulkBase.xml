@@ -554,12 +554,24 @@ public class DEVIntegExportBulkBase extends RunBaseBatch implements BatchRetryab
 				<Source><![CDATA[
     public void sendFileToStorage()
     {
-        System.IO.MemoryStream memoryStream;
-        memoryStream = ioDataStream.getStream();
+        this.sendStreamToStorage(ioDataStream.getStream());
+    }
 
-        Filename fileName;
-        fileName =  messageTypeTableOutbound.getFileName(exportStartDateTime);
-        
+]]></Source>
+			</Method>
+			<Method>
+				<Name>sendStreamToStorage</Name>
+				<Source><![CDATA[
+    public void sendStreamToStorage(System.IO.MemoryStream _memoryStream, Filename _fileName = '')
+    {
+        System.IO.MemoryStream memoryStream = _memoryStream;
+
+        Filename fileName = _fileName;
+        if (! fileName)
+        {
+            fileName = messageTypeTableOutbound.getFileName(exportStartDateTime);
+        }
+
         if (isTestRun)
         {
             File::SendFileToUser(memoryStream, fileName);

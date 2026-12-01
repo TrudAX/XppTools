@@ -1,0 +1,367 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AxClass xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+	<Name>DEVIntegParquetThriftReader</Name>
+	<SourceCode>
+		<Declaration><![CDATA[
+/// <summary>
+/// Reads the Thrift compact protocol of the Parquet page headers and file metadata.
+/// The caller loops over the fields of a struct with readFieldBegin, reads the fields it needs and skips the others with skipField.
+/// </summary>
+/// <remarks>
+/// Usage:
+///     DEVIntegParquetThriftReader thriftReader = DEVIntegParquetThriftReader::construct(stream);
+///     int64                       numRows;
+///     int                         fieldId;
+///     thriftReader.readStructBegin();
+///     fieldId = thriftReader.readFieldBegin();
+///     while (fieldId)
+///     {
+///         if (fieldId == 3)
+///         {
+///             numRows = thriftReader.readI64();
+///         }
+///         else
+///         {
+///             thriftReader.skipField();
+///         }
+///         fieldId = thriftReader.readFieldBegin();
+///     }
+///     thriftReader.readStructEnd();
+/// </remarks>
+public class DEVIntegParquetThriftReader
+{
+    System.IO.Stream    stream;
+    int                 lastFieldId;
+    container           fieldIdStack;
+    int                 fieldType;
+    int                 listElementType;
+
+    #define.CompactStop(0)
+    #define.CompactTrue(1)
+    #define.CompactFalse(2)
+    #define.CompactByte(3)
+    #define.CompactI16(4)
+    #define.CompactI32(5)
+    #define.CompactI64(6)
+    #define.CompactDouble(7)
+    #define.CompactBinary(8)
+    #define.CompactList(9)
+    #define.CompactSet(10)
+    #define.CompactMap(11)
+    #define.CompactStruct(12)
+}
+]]></Declaration>
+		<Methods>
+			<Method>
+				<Name>construct</Name>
+				<Source><![CDATA[
+    public static DEVIntegParquetThriftReader construct(System.IO.Stream _stream)
+    {
+        DEVIntegParquetThriftReader res = new DEVIntegParquetThriftReader();
+        res.parmStream(_stream);
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>parmStream</Name>
+				<Source><![CDATA[
+    public System.IO.Stream parmStream(System.IO.Stream _stream = stream)
+    {
+        stream = _stream;
+        return stream;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readByte</Name>
+				<Source><![CDATA[
+    public int readByte()
+    {
+        int res = stream.ReadByte();
+
+        if (res < 0)
+        {
+            throw error("Unexpected end of the Parquet metadata");
+        }
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readVarint</Name>
+				<Source><![CDATA[
+    public int64 readVarint()
+    {
+        int64   res;
+        int64   multiplier = 1;
+        int     b;
+
+        do
+        {
+            b = this.readByte();
+            res += (b mod 128) * multiplier;
+            multiplier *= 128;
+        }
+        while (b >= 128);
+
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>unzigzag</Name>
+				<Source><![CDATA[
+    private int64 unzigzag(int64 _value)
+    {
+        return (_value mod 2) == 0 ? _value div 2 : -(_value div 2) - 1;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readStructBegin</Name>
+				<Source><![CDATA[
+    public void readStructBegin()
+    {
+        fieldIdStack = [lastFieldId] + fieldIdStack;
+        lastFieldId = 0;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readStructEnd</Name>
+				<Source><![CDATA[
+    public void readStructEnd()
+    {
+        lastFieldId = conPeek(fieldIdStack, 1);
+        fieldIdStack = conDel(fieldIdStack, 1, 1);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readFieldBegin</Name>
+				<Source><![CDATA[
+    public int readFieldBegin()
+    {
+        int b = this.readByte();
+        int delta;
+        int fieldId;
+
+        fieldType = b mod 16;
+        if (fieldType == #CompactStop)
+        {
+            return 0;
+        }
+
+        delta = b div 16;
+        if (delta)
+        {
+            fieldId = lastFieldId + delta;
+        }
+        else
+        {
+            fieldId = any2Int(this.unzigzag(this.readVarint()));
+        }
+        lastFieldId = fieldId;
+
+        return fieldId;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readBool</Name>
+				<Source><![CDATA[
+    public boolean readBool()
+    {
+        return fieldType == #CompactTrue;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readI8</Name>
+				<Source><![CDATA[
+    public int readI8()
+    {
+        int b = this.readByte();
+
+        return b > 127 ? b - 256 : b;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readI32</Name>
+				<Source><![CDATA[
+    public int readI32()
+    {
+        return any2Int(this.unzigzag(this.readVarint()));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readI64</Name>
+				<Source><![CDATA[
+    public int64 readI64()
+    {
+        return this.unzigzag(this.readVarint());
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readBinary</Name>
+				<Source><![CDATA[
+    public System.Byte[] readBinary()
+    {
+        int             length = any2Int(this.readVarint());
+        System.Byte[]   res = new System.Byte[length]();
+        int             offset;
+        int             bytesRead;
+
+        while (offset < length)
+        {
+            bytesRead = stream.Read(res, offset, length - offset);
+            if (bytesRead <= 0)
+            {
+                throw error("Unexpected end of the Parquet metadata");
+            }
+            offset += bytesRead;
+        }
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readString</Name>
+				<Source><![CDATA[
+    public str readString()
+    {
+        System.Byte[] bytes = this.readBinary();
+
+        return System.Text.Encoding::UTF8.GetString(bytes);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readListBegin</Name>
+				<Source><![CDATA[
+    public int readListBegin()
+    {
+        int b = this.readByte();
+        int elementCount = b div 16;
+
+        listElementType = b mod 16;
+        if (elementCount == 15)
+        {
+            elementCount = any2Int(this.readVarint());
+        }
+        return elementCount;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>skipField</Name>
+				<Source><![CDATA[
+    public void skipField()
+    {
+        this.skipValue(fieldType, false);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>skipValue</Name>
+				<Source><![CDATA[
+    private void skipValue(int _type, boolean _isElement)
+    {
+        int elementCount;
+        int elementType;
+        int keyType;
+        int valueType;
+        int i;
+        int b;
+
+        switch (_type)
+        {
+            case #CompactTrue, #CompactFalse:
+                if (_isElement)
+                {
+                    this.readByte();
+                }
+                break;
+
+            case #CompactByte:
+                this.readByte();
+                break;
+
+            case #CompactI16, #CompactI32, #CompactI64:
+                this.readVarint();
+                break;
+
+            case #CompactDouble:
+                for (i = 1; i <= 8; i++)
+                {
+                    this.readByte();
+                }
+                break;
+
+            case #CompactBinary:
+                this.readBinary();
+                break;
+
+            case #CompactList, #CompactSet:
+                elementCount = this.readListBegin();
+                elementType = listElementType;
+                for (i = 1; i <= elementCount; i++)
+                {
+                    this.skipValue(elementType, true);
+                }
+                break;
+
+            case #CompactMap:
+                elementCount = any2Int(this.readVarint());
+                if (elementCount)
+                {
+                    b = this.readByte();
+                    keyType = b div 16;
+                    valueType = b mod 16;
+                    for (i = 1; i <= elementCount; i++)
+                    {
+                        this.skipValue(keyType, true);
+                        this.skipValue(valueType, true);
+                    }
+                }
+                break;
+
+            case #CompactStruct:
+                this.readStructBegin();
+                while (this.readFieldBegin())
+                {
+                    this.skipValue(fieldType, false);
+                }
+                this.readStructEnd();
+                break;
+
+            default:
+                throw error(strFmt("Unknown Thrift type %1 in the Parquet metadata", _type));
+        }
+    }
+
+]]></Source>
+			</Method>
+		</Methods>
+	</SourceCode>
+</AxClass>

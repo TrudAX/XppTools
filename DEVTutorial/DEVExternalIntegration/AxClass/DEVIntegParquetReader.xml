@@ -1,0 +1,1738 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AxClass xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+	<Name>DEVIntegParquetReader</Name>
+	<SourceCode>
+		<Declaration><![CDATA[
+/// <summary>
+/// Reads an Apache Parquet file into System.Data.DataTable, without external libraries.
+/// </summary>
+/// <remarks>
+/// open reads the file metadata; readRowGroup returns one row group as a DataTable, readAll returns all rows in one DataTable.
+/// Supported: flat schemas (REQUIRED or OPTIONAL columns), data pages v1 and v2, dictionary pages,
+/// PLAIN, PLAIN_DICTIONARY, RLE_DICTIONARY and RLE (boolean) encodings, UNCOMPRESSED, SNAPPY and GZIP compression:
+/// the files of DEVIntegParquetWriter and of Spark/Fabric, pyarrow and parquet-mr with their default settings.
+/// Not supported, the error names the column: nested or repeated columns, ZSTD, LZ4, BROTLI and LZO compression,
+/// DELTA_* and BYTE_STREAM_SPLIT encodings.
+/// DataTable column types: BOOLEAN - Boolean; INT32 - Int32 (Int16 and Byte for INT(8/16), Int64 for UINT(32)); INT64 - Int64;
+/// DATE, TIMESTAMP and INT96 - DateTime (UTC); TIME - TimeSpan; FLOAT - Single; DOUBLE - Double; STRING, ENUM, JSON - String;
+/// UUID - Guid; other binary - Byte[]; DECIMAL - SqlDecimal with the extended properties Precision and Scale.
+/// Usage:
+///     DEVIntegParquetReader parquetReader = DEVIntegParquetReader::construct();
+///     parquetReader.open(fileStream);
+///     System.Data.DataTable dataTable = parquetReader.readAll();
+/// For a large file read one row group at a time: parquetReader.readRowGroup(n), n from 1 to parquetReader.rowGroupCount(),
+/// as DEVIntegParquetSqlRestore.restoreFromStream does.
+/// </remarks>
+public class DEVIntegParquetReader
+{
+    System.IO.MemoryStream          fileStream;
+    System.IO.BinaryReader          fileReader;
+    DEVIntegParquetThriftReader     thriftReader;
+    System.Text.Encoding            utf8;
+    System.Type                     sqlDecimalType;
+    int64                           totalRows;
+    int                             columnCount;
+    container                       rowGroups;
+    str                             createdBy;
+    int64                           epochTicks;
+    int64                           ticksPerDay;
+    int64                           pow2[];
+
+    str         columnName[];
+    int         physicalType[];
+    int         typeLength[];
+    int         repetition[];
+    int         convertedType[];
+    int         logicalType[];
+    int         precision[];
+    int         scale[];
+    int         intBitWidth[];
+    boolean     intIsSigned[];
+    int         timeUnit[];
+    int         valueKind[];
+
+    int                             pageType;
+    int                             pageUncompressedSize;
+    int                             pageCompressedSize;
+    int                             pageNumValues;
+    int                             pageEncoding;
+    int                             pageDefLevelsLength;
+    int                             pageRepLevelsLength;
+    boolean                         pageIsCompressed;
+    System.IO.MemoryStream          pageStream;
+    System.IO.BinaryReader          pageReader;
+    DEVIntegParquetThriftReader     pageVarintReader;
+    int                             defLevels[];
+    System.Object[]                 dictionary;
+    System.Object[]                 allValues;
+
+    int                             hybridBitWidth;
+    int                             hybridRemaining;
+    boolean                         hybridIsRle;
+    int                             hybridValue;
+    int64                           hybridBuffer;
+    int                             hybridBufferBits;
+    int                             boolByte;
+    int                             boolBits;
+
+    #define.TypeBoolean(0)
+    #define.TypeInt32(1)
+    #define.TypeInt64(2)
+    #define.TypeInt96(3)
+    #define.TypeFloat(4)
+    #define.TypeDouble(5)
+    #define.TypeByteArray(6)
+    #define.TypeFixedLenByteArray(7)
+
+    #define.ConvertedUtf8(0)
+    #define.ConvertedEnum(4)
+    #define.ConvertedDecimal(5)
+    #define.ConvertedDate(6)
+    #define.ConvertedTimeMillis(7)
+    #define.ConvertedTimeMicros(8)
+    #define.ConvertedTimestampMillis(9)
+    #define.ConvertedTimestampMicros(10)
+    #define.ConvertedUInt8(11)
+    #define.ConvertedUInt16(12)
+    #define.ConvertedUInt32(13)
+    #define.ConvertedInt8(15)
+    #define.ConvertedInt16(16)
+    #define.ConvertedJson(19)
+
+    #define.LogicalString(1)
+    #define.LogicalEnum(4)
+    #define.LogicalDecimal(5)
+    #define.LogicalDate(6)
+    #define.LogicalTime(7)
+    #define.LogicalTimestamp(8)
+    #define.LogicalInteger(10)
+    #define.LogicalJson(12)
+    #define.LogicalUuid(14)
+
+    #define.UnitMillis(1)
+    #define.UnitMicros(2)
+    #define.UnitNanos(3)
+
+    #define.RepetitionOptional(1)
+    #define.RepetitionRepeated(2)
+
+    #define.EncodingPlain(0)
+    #define.EncodingPlainDictionary(2)
+    #define.EncodingRle(3)
+    #define.EncodingRleDictionary(8)
+
+    #define.CodecUncompressed(0)
+    #define.CodecSnappy(1)
+    #define.CodecGzip(2)
+
+    #define.PageData(0)
+    #define.PageDictionary(2)
+    #define.PageDataV2(3)
+
+    #define.ValueBoolean(1)
+    #define.ValueInt32(2)
+    #define.ValueInt16(3)
+    #define.ValueByte(4)
+    #define.ValueInt64(5)
+    #define.ValueUInt32(6)
+    #define.ValueDate(7)
+    #define.ValueTimestamp(8)
+    #define.ValueInt96(9)
+    #define.ValueTime(10)
+    #define.ValueFloat(11)
+    #define.ValueDouble(12)
+    #define.ValueString(13)
+    #define.ValueBinary(14)
+    #define.ValueDecimal(15)
+    #define.ValueUuid(16)
+}
+]]></Declaration>
+		<Methods>
+			<Method>
+				<Name>new</Name>
+				<Source><![CDATA[
+    protected void new()
+    {
+        System.DateTime                 epoch = new System.DateTime(1970, 1, 1, 0, 0, 0, System.DateTimeKind::Utc);
+        System.Data.SqlTypes.SqlDecimal zero = new System.Data.SqlTypes.SqlDecimal(0);
+        System.Object                   boxedZero = zero;
+        System.TimeSpan                 oneDay = new System.TimeSpan(1, 0, 0, 0);
+        int                             k;
+
+        epochTicks = epoch.Ticks;
+        ticksPerDay = oneDay.Ticks;
+        sqlDecimalType = boxedZero.GetType();
+        utf8 = System.Text.Encoding::UTF8;
+
+        // pow2[k + 1] = 2^k, for the bit unpacking
+        pow2[1] = 1;
+        for (k = 2; k <= 50; k++)
+        {
+            pow2[k] = pow2[k - 1] * 2;
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>construct</Name>
+				<Source><![CDATA[
+    public static DEVIntegParquetReader construct()
+    {
+        return new DEVIntegParquetReader();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>open</Name>
+				<Source><![CDATA[
+    public void open(System.IO.Stream _stream)
+    {
+        int64   length;
+        int     footerLength;
+
+        fileStream = new System.IO.MemoryStream();
+        _stream.CopyTo(fileStream);
+
+        fileReader = new System.IO.BinaryReader(fileStream);
+        thriftReader = DEVIntegParquetThriftReader::construct(fileStream);
+
+        length = fileStream.Length;
+        if (length < 12 || !this.isMagic(0) || !this.isMagic(length - 4))
+        {
+            throw error("The file is not a Parquet file (or its footer is encrypted)");
+        }
+
+        fileStream.Position = length - 8;
+        footerLength = fileReader.ReadInt32();
+        if (footerLength <= 0 || footerLength > length - 12)
+        {
+            throw error(strFmt("Invalid Parquet footer length %1", footerLength));
+        }
+        fileStream.Position = length - 8 - footerLength;
+
+        this.readFileMetaData();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>numberOfRows</Name>
+				<Source><![CDATA[
+    public int64 numberOfRows()
+    {
+        return totalRows;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>rowGroupCount</Name>
+				<Source><![CDATA[
+    public int rowGroupCount()
+    {
+        return conLen(rowGroups);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>rowGroupRows</Name>
+				<Source><![CDATA[
+    public int64 rowGroupRows(int _rowGroup)
+    {
+        return conPeek(conPeek(rowGroups, _rowGroup), 1);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>columnCount</Name>
+				<Source><![CDATA[
+    public int columnCount()
+    {
+        return columnCount;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>createdBy</Name>
+				<Source><![CDATA[
+    public str createdBy()
+    {
+        return createdBy;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readAll</Name>
+				<Source><![CDATA[
+    public System.Data.DataTable readAll()
+    {
+        return this.readRowGroups(1, this.rowGroupCount());
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readRowGroup</Name>
+				<Source><![CDATA[
+    public System.Data.DataTable readRowGroup(int _rowGroup)
+    {
+        return this.readRowGroups(_rowGroup, _rowGroup);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readRowGroups</Name>
+				<Source><![CDATA[
+    public System.Data.DataTable readRowGroups(int _fromRowGroup, int _toRowGroup)
+    {
+        System.Data.DataTable           dataTable = this.createDataTable();
+        System.Object[]                 rowValues = new System.Object[columnCount]();
+        container                       rowGroup;
+        container                       chunks;
+        int                             numRows;
+        int                             rowOffset;
+        int                             r;
+        int                             rowGroupIdx;
+        int                             c;
+
+        for (rowGroupIdx = _fromRowGroup; rowGroupIdx <= _toRowGroup; rowGroupIdx++)
+        {
+            numRows += any2Int(this.rowGroupRows(rowGroupIdx));
+        }
+
+        // Values are collected row by row in one array, a row is added at once:
+        // setting single cells of a DataRow copies the whole row each time
+        allValues = new System.Object[numRows * columnCount]();
+
+        for (rowGroupIdx = _fromRowGroup; rowGroupIdx <= _toRowGroup; rowGroupIdx++)
+        {
+            rowGroup = conPeek(rowGroups, rowGroupIdx);
+            chunks = conPeek(rowGroup, 2);
+
+            for (c = 1; c <= columnCount; c++)
+            {
+                this.readColumnChunk(c, conPeek(chunks, c), rowOffset);
+            }
+            rowOffset += any2Int(conPeek(rowGroup, 1));
+        }
+
+        dataTable.BeginLoadData();
+        for (r = 0; r < numRows; r++)
+        {
+            System.Array::Copy(allValues, r * columnCount, rowValues, 0, columnCount);
+            dataTable.LoadDataRow(rowValues, true);
+        }
+        dataTable.EndLoadData();
+
+        allValues = null;
+        dictionary = null;
+        pageStream = null;
+
+        return dataTable;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>createDataTable</Name>
+				<Source><![CDATA[
+    public System.Data.DataTable createDataTable()
+    {
+        System.Data.DataTable                   dataTable = new System.Data.DataTable();
+        System.Data.DataColumnCollection        columns = dataTable.Columns;
+        System.Data.DataColumn                  column;
+        System.Data.PropertyCollection   properties;
+        int                                     c;
+
+        for (c = 1; c <= columnCount; c++)
+        {
+            column = new System.Data.DataColumn(columnName[c], this.columnType(c));
+            if (valueKind[c] == #ValueDecimal)
+            {
+                properties = column.ExtendedProperties;
+                properties.Add('Precision', precision[c]);
+                properties.Add('Scale', scale[c]);
+            }
+            columns.Add(column);
+        }
+        return dataTable;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>columnType</Name>
+				<Source><![CDATA[
+    private System.Type columnType(int _column)
+    {
+        str typeName;
+
+        switch (valueKind[_column])
+        {
+            case #ValueBoolean:
+                typeName = 'System.Boolean';
+                break;
+            case #ValueInt16:
+                typeName = 'System.Int16';
+                break;
+            case #ValueByte:
+                typeName = 'System.Byte';
+                break;
+            case #ValueInt64, #ValueUInt32:
+                typeName = 'System.Int64';
+                break;
+            case #ValueDate, #ValueTimestamp, #ValueInt96:
+                typeName = 'System.DateTime';
+                break;
+            case #ValueTime:
+                typeName = 'System.TimeSpan';
+                break;
+            case #ValueFloat:
+                typeName = 'System.Single';
+                break;
+            case #ValueDouble:
+                typeName = 'System.Double';
+                break;
+            case #ValueString:
+                typeName = 'System.String';
+                break;
+            case #ValueBinary:
+                typeName = 'System.Byte[]';
+                break;
+            case #ValueUuid:
+                typeName = 'System.Guid';
+                break;
+            case #ValueDecimal:
+                return sqlDecimalType;
+            default:
+                typeName = 'System.Int32';
+        }
+        return System.Type::GetType(typeName);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>isMagic</Name>
+				<Source><![CDATA[
+    private boolean isMagic(int64 _position)
+    {
+        System.Byte[] bytes;
+
+        fileStream.Position = _position;
+        bytes = fileReader.ReadBytes(4);
+
+        return System.Text.Encoding::ASCII.GetString(bytes) == 'PAR1';
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readFileMetaData</Name>
+				<Source><![CDATA[
+    private void readFileMetaData()
+    {
+        int fieldId;
+        int elementCount;
+        int i;
+
+        rowGroups = conNull();
+        columnCount = 0;
+        totalRows = 0;
+
+        thriftReader.readStructBegin();
+        fieldId = thriftReader.readFieldBegin();
+        while (fieldId)
+        {
+            switch (fieldId)
+            {
+                case 2:
+                    elementCount = thriftReader.readListBegin();
+                    for (i = 1; i <= elementCount; i++)
+                    {
+                        this.readSchemaElement(i);
+                    }
+                    break;
+
+                case 3:
+                    totalRows = thriftReader.readI64();
+                    break;
+
+                case 4:
+                    elementCount = thriftReader.readListBegin();
+                    for (i = 1; i <= elementCount; i++)
+                    {
+                        this.readRowGroupMetaData();
+                    }
+                    break;
+
+                case 6:
+                    createdBy = thriftReader.readString();
+                    break;
+
+                default:
+                    thriftReader.skipField();
+            }
+            fieldId = thriftReader.readFieldBegin();
+        }
+        thriftReader.readStructEnd();
+
+        for (i = 1; i <= columnCount; i++)
+        {
+            valueKind[i] = this.columnValueKind(i);
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readSchemaElement</Name>
+				<Source><![CDATA[
+    private void readSchemaElement(int _index)
+    {
+        int     c = _index - 1;
+        int     fieldId;
+        int     type = -1;
+        int     length;
+        int     repetitionType;
+        int     numChildren;
+        int     converted = -1;
+        int     elementScale;
+        int     elementPrecision;
+        str     name;
+
+        if (c >= 1)
+        {
+            logicalType[c] = 0;
+            precision[c] = 0;
+            scale[c] = 0;
+            intBitWidth[c] = 0;
+            intIsSigned[c] = true;
+            timeUnit[c] = 0;
+        }
+
+        thriftReader.readStructBegin();
+        fieldId = thriftReader.readFieldBegin();
+        while (fieldId)
+        {
+            switch (fieldId)
+            {
+                case 1:
+                    type = thriftReader.readI32();
+                    break;
+                case 2:
+                    length = thriftReader.readI32();
+                    break;
+                case 3:
+                    repetitionType = thriftReader.readI32();
+                    break;
+                case 4:
+                    name = thriftReader.readString();
+                    break;
+                case 5:
+                    numChildren = thriftReader.readI32();
+                    break;
+                case 6:
+                    converted = thriftReader.readI32();
+                    break;
+                case 7:
+                    elementScale = thriftReader.readI32();
+                    break;
+                case 8:
+                    elementPrecision = thriftReader.readI32();
+                    break;
+                case 10:
+                    if (c >= 1)
+                    {
+                        this.readLogicalType(c);
+                    }
+                    else
+                    {
+                        thriftReader.skipField();
+                    }
+                    break;
+                default:
+                    thriftReader.skipField();
+            }
+            fieldId = thriftReader.readFieldBegin();
+        }
+        thriftReader.readStructEnd();
+
+        if (_index == 1)
+        {
+            return;
+        }
+
+        if (numChildren > 0 || type < 0)
+        {
+            throw error(strFmt("Nested column %1 is not supported", name));
+        }
+        if (repetitionType == #RepetitionRepeated)
+        {
+            throw error(strFmt("Repeated column %1 is not supported", name));
+        }
+
+        columnCount = c;
+        columnName[c] = name;
+        physicalType[c] = type;
+        typeLength[c] = length;
+        repetition[c] = repetitionType;
+        convertedType[c] = converted;
+        if (logicalType[c] != #LogicalDecimal)
+        {
+            precision[c] = elementPrecision;
+            scale[c] = elementScale;
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readLogicalType</Name>
+				<Source><![CDATA[
+    private void readLogicalType(int _column)
+    {
+        int fieldId;
+        int subFieldId;
+
+        thriftReader.readStructBegin();
+        fieldId = thriftReader.readFieldBegin();
+        while (fieldId)
+        {
+            logicalType[_column] = fieldId;
+
+            switch (fieldId)
+            {
+                case #LogicalDecimal:
+                    thriftReader.readStructBegin();
+                    subFieldId = thriftReader.readFieldBegin();
+                    while (subFieldId)
+                    {
+                        switch (subFieldId)
+                        {
+                            case 1:
+                                scale[_column] = thriftReader.readI32();
+                                break;
+                            case 2:
+                                precision[_column] = thriftReader.readI32();
+                                break;
+                            default:
+                                thriftReader.skipField();
+                        }
+                        subFieldId = thriftReader.readFieldBegin();
+                    }
+                    thriftReader.readStructEnd();
+                    break;
+
+                case #LogicalTime, #LogicalTimestamp:
+                    thriftReader.readStructBegin();
+                    subFieldId = thriftReader.readFieldBegin();
+                    while (subFieldId)
+                    {
+                        if (subFieldId == 2)
+                        {
+                            timeUnit[_column] = this.readTimeUnit();
+                        }
+                        else
+                        {
+                            thriftReader.skipField();
+                        }
+                        subFieldId = thriftReader.readFieldBegin();
+                    }
+                    thriftReader.readStructEnd();
+                    break;
+
+                case #LogicalInteger:
+                    thriftReader.readStructBegin();
+                    subFieldId = thriftReader.readFieldBegin();
+                    while (subFieldId)
+                    {
+                        switch (subFieldId)
+                        {
+                            case 1:
+                                intBitWidth[_column] = thriftReader.readI8();
+                                break;
+                            case 2:
+                                intIsSigned[_column] = thriftReader.readBool();
+                                break;
+                            default:
+                                thriftReader.skipField();
+                        }
+                        subFieldId = thriftReader.readFieldBegin();
+                    }
+                    thriftReader.readStructEnd();
+                    break;
+
+                default:
+                    thriftReader.skipField();
+            }
+            fieldId = thriftReader.readFieldBegin();
+        }
+        thriftReader.readStructEnd();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readTimeUnit</Name>
+				<Source><![CDATA[
+    private int readTimeUnit()
+    {
+        int res;
+        int fieldId;
+
+        thriftReader.readStructBegin();
+        fieldId = thriftReader.readFieldBegin();
+        while (fieldId)
+        {
+            res = fieldId;
+            thriftReader.skipField();
+            fieldId = thriftReader.readFieldBegin();
+        }
+        thriftReader.readStructEnd();
+
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readRowGroupMetaData</Name>
+				<Source><![CDATA[
+    private void readRowGroupMetaData()
+    {
+        container   chunks;
+        int64       numRows;
+        int         fieldId;
+        int         elementCount;
+        int         i;
+
+        thriftReader.readStructBegin();
+        fieldId = thriftReader.readFieldBegin();
+        while (fieldId)
+        {
+            switch (fieldId)
+            {
+                case 1:
+                    elementCount = thriftReader.readListBegin();
+                    for (i = 1; i <= elementCount; i++)
+                    {
+                        chunks += [this.readColumnChunkMetaData()];
+                    }
+                    break;
+
+                case 3:
+                    numRows = thriftReader.readI64();
+                    break;
+
+                default:
+                    thriftReader.skipField();
+            }
+            fieldId = thriftReader.readFieldBegin();
+        }
+        thriftReader.readStructEnd();
+
+        rowGroups += [[numRows, chunks]];
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readColumnChunkMetaData</Name>
+				<Source><![CDATA[
+    private container readColumnChunkMetaData()
+    {
+        container   res = [0, 0, 0, 0];
+        int         fieldId;
+        str         filePath;
+
+        thriftReader.readStructBegin();
+        fieldId = thriftReader.readFieldBegin();
+        while (fieldId)
+        {
+            switch (fieldId)
+            {
+                case 1:
+                    filePath = thriftReader.readString();
+                    if (filePath)
+                    {
+                        throw error(strFmt("Column chunks in another file (%1) are not supported", filePath));
+                    }
+                    break;
+
+                case 3:
+                    res = this.readColumnMetaData();
+                    break;
+
+                default:
+                    thriftReader.skipField();
+            }
+            fieldId = thriftReader.readFieldBegin();
+        }
+        thriftReader.readStructEnd();
+
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readColumnMetaData</Name>
+				<Source><![CDATA[
+    private container readColumnMetaData()
+    {
+        int     codec;
+        int64   numValues;
+        int64   dataPageOffset;
+        int64   dictionaryPageOffset;
+        int     fieldId;
+
+        thriftReader.readStructBegin();
+        fieldId = thriftReader.readFieldBegin();
+        while (fieldId)
+        {
+            switch (fieldId)
+            {
+                case 4:
+                    codec = thriftReader.readI32();
+                    break;
+                case 5:
+                    numValues = thriftReader.readI64();
+                    break;
+                case 9:
+                    dataPageOffset = thriftReader.readI64();
+                    break;
+                case 11:
+                    dictionaryPageOffset = thriftReader.readI64();
+                    break;
+                default:
+                    thriftReader.skipField();
+            }
+            fieldId = thriftReader.readFieldBegin();
+        }
+        thriftReader.readStructEnd();
+
+        return [codec, numValues, dataPageOffset, dictionaryPageOffset];
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>columnValueKind</Name>
+				<Source><![CDATA[
+    private int columnValueKind(int _column)
+    {
+        int     logical = logicalType[_column];
+        int     converted = convertedType[_column];
+        boolean isDecimal = logical == #LogicalDecimal || converted == #ConvertedDecimal;
+        boolean isString = logical == #LogicalString || logical == #LogicalEnum || logical == #LogicalJson
+                        || converted == #ConvertedUtf8 || converted == #ConvertedEnum || converted == #ConvertedJson;
+
+        switch (physicalType[_column])
+        {
+            case #TypeBoolean:
+                return #ValueBoolean;
+
+            case #TypeInt32:
+                if (isDecimal)
+                {
+                    return #ValueDecimal;
+                }
+                if (logical == #LogicalDate || converted == #ConvertedDate)
+                {
+                    return #ValueDate;
+                }
+                if (logical == #LogicalTime || converted == #ConvertedTimeMillis)
+                {
+                    timeUnit[_column] = #UnitMillis;
+                    return #ValueTime;
+                }
+                if (logical == #LogicalInteger)
+                {
+                    if (intBitWidth[_column] == 8)
+                    {
+                        return intIsSigned[_column] ? #ValueInt16 : #ValueByte;
+                    }
+                    if (intBitWidth[_column] == 16)
+                    {
+                        return intIsSigned[_column] ? #ValueInt16 : #ValueInt32;
+                    }
+                    return intIsSigned[_column] ? #ValueInt32 : #ValueUInt32;
+                }
+                switch (converted)
+                {
+                    case #ConvertedInt8, #ConvertedInt16:
+                        return #ValueInt16;
+                    case #ConvertedUInt8:
+                        return #ValueByte;
+                    case #ConvertedUInt32:
+                        return #ValueUInt32;
+                }
+                return #ValueInt32;
+
+            case #TypeInt64:
+                if (isDecimal)
+                {
+                    return #ValueDecimal;
+                }
+                if (logical == #LogicalTimestamp)
+                {
+                    return #ValueTimestamp;
+                }
+                if (converted == #ConvertedTimestampMillis || converted == #ConvertedTimestampMicros)
+                {
+                    timeUnit[_column] = converted == #ConvertedTimestampMillis ? #UnitMillis : #UnitMicros;
+                    return #ValueTimestamp;
+                }
+                if (logical == #LogicalTime || converted == #ConvertedTimeMicros)
+                {
+                    if (!timeUnit[_column])
+                    {
+                        timeUnit[_column] = #UnitMicros;
+                    }
+                    return #ValueTime;
+                }
+                return #ValueInt64;
+
+            case #TypeInt96:
+                return #ValueInt96;
+
+            case #TypeFloat:
+                return #ValueFloat;
+
+            case #TypeDouble:
+                return #ValueDouble;
+
+            case #TypeByteArray, #TypeFixedLenByteArray:
+                if (isDecimal)
+                {
+                    return #ValueDecimal;
+                }
+                if (logical == #LogicalUuid && physicalType[_column] == #TypeFixedLenByteArray)
+                {
+                    return #ValueUuid;
+                }
+                return isString ? #ValueString : #ValueBinary;
+        }
+
+        throw error(strFmt("Column %1 has the unknown type %2", columnName[_column], physicalType[_column]));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readColumnChunk</Name>
+				<Source><![CDATA[
+    private void readColumnChunk(int _column, container _chunk, int64 _rowOffset)
+    {
+        int     codec = conPeek(_chunk, 1);
+        int64   numValues = conPeek(_chunk, 2);
+        int64   dataPageOffset = conPeek(_chunk, 3);
+        int64   dictionaryPageOffset = conPeek(_chunk, 4);
+        int64   position = dataPageOffset;
+        int64   valuesRead;
+
+        if (dictionaryPageOffset > 0 && dictionaryPageOffset < dataPageOffset)
+        {
+            position = dictionaryPageOffset;
+        }
+        dictionary = null;
+
+        while (valuesRead < numValues)
+        {
+            if (position >= fileStream.Length)
+            {
+                throw error(strFmt("Column %1: the column chunk ends before all values are read", columnName[_column]));
+            }
+            fileStream.Position = position;
+            this.readPageHeader();
+            position = fileStream.Position + pageCompressedSize;
+
+            switch (pageType)
+            {
+                case #PageDictionary:
+                    this.openPage(_column, fileReader.ReadBytes(pageCompressedSize), codec);
+                    this.readDictionary(_column);
+                    break;
+
+                case #PageData:
+                    this.openPage(_column, fileReader.ReadBytes(pageCompressedSize), codec);
+                    this.readDataPageV1(_column, _rowOffset + valuesRead);
+                    valuesRead += pageNumValues;
+                    break;
+
+                case #PageDataV2:
+                    this.openPageV2(_column, fileReader.ReadBytes(pageCompressedSize), codec);
+                    this.readDataPageV2(_column, _rowOffset + valuesRead);
+                    valuesRead += pageNumValues;
+                    break;
+            }
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readPageHeader</Name>
+				<Source><![CDATA[
+    private void readPageHeader()
+    {
+        int fieldId;
+
+        pageType = -1;
+        pageUncompressedSize = 0;
+        pageCompressedSize = 0;
+        pageNumValues = 0;
+        pageEncoding = #EncodingPlain;
+        pageDefLevelsLength = 0;
+        pageRepLevelsLength = 0;
+        pageIsCompressed = true;
+
+        thriftReader.readStructBegin();
+        fieldId = thriftReader.readFieldBegin();
+        while (fieldId)
+        {
+            switch (fieldId)
+            {
+                case 1:
+                    pageType = thriftReader.readI32();
+                    break;
+                case 2:
+                    pageUncompressedSize = thriftReader.readI32();
+                    break;
+                case 3:
+                    pageCompressedSize = thriftReader.readI32();
+                    break;
+                case 5, 7, 8:
+                    this.readPageTypeHeader(fieldId);
+                    break;
+                default:
+                    thriftReader.skipField();
+            }
+            fieldId = thriftReader.readFieldBegin();
+        }
+        thriftReader.readStructEnd();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readPageTypeHeader</Name>
+				<Source><![CDATA[
+    private void readPageTypeHeader(int _headerFieldId)
+    {
+        int fieldId;
+
+        thriftReader.readStructBegin();
+        fieldId = thriftReader.readFieldBegin();
+        while (fieldId)
+        {
+            if (fieldId == 1)
+            {
+                pageNumValues = thriftReader.readI32();
+            }
+            else if (_headerFieldId == 8)
+            {
+                switch (fieldId)
+                {
+                    case 4:
+                        pageEncoding = thriftReader.readI32();
+                        break;
+                    case 5:
+                        pageDefLevelsLength = thriftReader.readI32();
+                        break;
+                    case 6:
+                        pageRepLevelsLength = thriftReader.readI32();
+                        break;
+                    case 7:
+                        pageIsCompressed = thriftReader.readBool();
+                        break;
+                    default:
+                        thriftReader.skipField();
+                }
+            }
+            else if (fieldId == 2)
+            {
+                pageEncoding = thriftReader.readI32();
+            }
+            else
+            {
+                thriftReader.skipField();
+            }
+            fieldId = thriftReader.readFieldBegin();
+        }
+        thriftReader.readStructEnd();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>openPage</Name>
+				<Source><![CDATA[
+    private void openPage(int _column, System.Byte[] _bytes, int _codec)
+    {
+        this.setPageBytes(this.decompress(_column, _bytes, _codec));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>openPageV2</Name>
+				<Source><![CDATA[
+    private void openPageV2(int _column, System.Byte[] _bytes, int _codec)
+    {
+        int             levelsLength = pageRepLevelsLength + pageDefLevelsLength;
+        int             valuesLength = _bytes.Length - levelsLength;
+        System.Byte[]   values = new System.Byte[valuesLength]();
+        System.Byte[]   pageBytes;
+
+        System.Buffer::BlockCopy(_bytes, levelsLength, values, 0, valuesLength);
+        if (pageIsCompressed)
+        {
+            values = this.decompress(_column, values, _codec);
+        }
+
+        pageBytes = new System.Byte[levelsLength + values.Length]();
+        System.Buffer::BlockCopy(_bytes, 0, pageBytes, 0, levelsLength);
+        System.Buffer::BlockCopy(values, 0, pageBytes, levelsLength, values.Length);
+
+        this.setPageBytes(pageBytes);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>setPageBytes</Name>
+				<Source><![CDATA[
+    private void setPageBytes(System.Byte[] _bytes)
+    {
+        pageStream = new System.IO.MemoryStream(_bytes);
+        pageReader = new System.IO.BinaryReader(pageStream);
+        pageVarintReader = DEVIntegParquetThriftReader::construct(pageStream);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>decompress</Name>
+				<Source><![CDATA[
+    private System.Byte[] decompress(int _column, System.Byte[] _bytes, int _codec)
+    {
+        container codecNames = ['UNCOMPRESSED', 'SNAPPY', 'GZIP', 'LZO', 'BROTLI', 'LZ4', 'ZSTD', 'LZ4_RAW'];
+
+        switch (_codec)
+        {
+            case #CodecUncompressed:
+                return _bytes;
+            case #CodecSnappy:
+                return this.snappyDecompress(_bytes);
+            case #CodecGzip:
+                return this.gzipDecompress(_bytes);
+        }
+
+        throw error(strFmt("Column %1: compression %2 is not supported", columnName[_column],
+            (_codec >= 0 && _codec < conLen(codecNames)) ? conPeek(codecNames, _codec + 1) : int2Str(_codec)));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>gzipDecompress</Name>
+				<Source><![CDATA[
+    private System.Byte[] gzipDecompress(System.Byte[] _bytes)
+    {
+        System.IO.MemoryStream              input = new System.IO.MemoryStream(_bytes);
+        System.IO.MemoryStream              output = new System.IO.MemoryStream();
+        System.IO.Compression.GZipStream    gzipStream = new System.IO.Compression.GZipStream(input, System.IO.Compression.CompressionMode::Decompress);
+
+        gzipStream.CopyTo(output);
+        gzipStream.Close();
+
+        return output.ToArray();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>snappyDecompress</Name>
+				<Source><![CDATA[
+    private System.Byte[] snappyDecompress(System.Byte[] _bytes)
+    {
+        System.IO.MemoryStream          input = new System.IO.MemoryStream(_bytes);
+        DEVIntegParquetThriftReader     varintReader = DEVIntegParquetThriftReader::construct(input);
+        int                             outputLength = any2Int(varintReader.readVarint());
+        System.Byte[]                   output = new System.Byte[outputLength]();
+        int                             inputLength = _bytes.Length;
+        int                             outputPos;
+        int                             inputPos;
+        int                             tag;
+        int                             length;
+        int                             offset;
+        int                             chunk;
+        int                             extraBytes;
+        int                             i;
+
+        inputPos = any2Int(input.Position);
+        while (inputPos < inputLength)
+        {
+            tag = input.ReadByte();
+
+            switch (tag mod 4)
+            {
+                case 0:
+                    length = tag div 4;
+                    if (length >= 60)
+                    {
+                        extraBytes = length - 59;
+                        length = 0;
+                        for (i = 0; i < extraBytes; i++)
+                        {
+                            length += input.ReadByte() * any2Int(pow2[8 * i + 1]);
+                        }
+                    }
+                    length++;
+                    inputPos = any2Int(input.Position);
+                    if (inputPos + length > inputLength || outputPos + length > outputLength)
+                    {
+                        throw error("Invalid Snappy data");
+                    }
+                    System.Buffer::BlockCopy(_bytes, inputPos, output, outputPos, length);
+                    input.Position = inputPos + length;
+                    outputPos += length;
+                    break;
+
+                case 1:
+                    length = 4 + ((tag div 4) mod 8);
+                    offset = (tag div 32) * 256;
+                    offset += input.ReadByte();
+                    break;
+
+                case 2:
+                    length = (tag div 4) + 1;
+                    offset = input.ReadByte();
+                    offset += input.ReadByte() * 256;
+                    break;
+
+                default:
+                    length = (tag div 4) + 1;
+                    offset = input.ReadByte();
+                    offset += input.ReadByte() * 256;
+                    offset += input.ReadByte() * 65536;
+                    offset += input.ReadByte() * 16777216;
+            }
+
+            if (tag mod 4)
+            {
+                if (offset <= 0 || offset > outputPos || outputPos + length > outputLength)
+                {
+                    throw error("Invalid Snappy data");
+                }
+                // An overlapping copy repeats the last offset bytes: copy them in non-overlapping chunks
+                while (length > 0)
+                {
+                    chunk = min(length, offset);
+                    System.Buffer::BlockCopy(output, outputPos - offset, output, outputPos, chunk);
+                    outputPos += chunk;
+                    length -= chunk;
+                }
+            }
+            inputPos = any2Int(input.Position);
+        }
+
+        if (outputPos != outputLength)
+        {
+            throw error("Invalid Snappy data");
+        }
+        return output;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readDataPageV1</Name>
+				<Source><![CDATA[
+    private void readDataPageV1(int _column, int64 _firstRow)
+    {
+        boolean hasLevels = repetition[_column] == #RepetitionOptional;
+        int64   levelsEnd;
+
+        if (hasLevels)
+        {
+            levelsEnd = pageReader.ReadInt32();
+            levelsEnd += pageStream.Position;
+            this.readDefinitionLevels(pageNumValues);
+            pageStream.Position = levelsEnd;
+        }
+        this.readValues(_column, _firstRow, hasLevels);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readDataPageV2</Name>
+				<Source><![CDATA[
+    private void readDataPageV2(int _column, int64 _firstRow)
+    {
+        boolean hasLevels = repetition[_column] == #RepetitionOptional;
+
+        if (hasLevels)
+        {
+            pageStream.Position = pageRepLevelsLength;
+            this.readDefinitionLevels(pageNumValues);
+        }
+        pageStream.Position = pageRepLevelsLength + pageDefLevelsLength;
+
+        this.readValues(_column, _firstRow, hasLevels);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readDefinitionLevels</Name>
+				<Source><![CDATA[
+    private void readDefinitionLevels(int _count)
+    {
+        int i;
+
+        this.hybridInit(1);
+        for (i = 1; i <= _count; i++)
+        {
+            defLevels[i] = this.hybridNext();
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readDictionary</Name>
+				<Source><![CDATA[
+    private void readDictionary(int _column)
+    {
+        int i;
+
+        dictionary = new System.Object[pageNumValues]();
+        boolBits = 0;
+        for (i = 0; i < pageNumValues; i++)
+        {
+            dictionary.SetValue(this.readPlainValue(_column), i);
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readValues</Name>
+				<Source><![CDATA[
+    private void readValues(int _column, int64 _firstRow, boolean _hasLevels)
+    {
+        container           encodingNames = ['PLAIN', '1', 'PLAIN_DICTIONARY', 'RLE', 'BIT_PACKED', 'DELTA_BINARY_PACKED',
+                                             'DELTA_LENGTH_BYTE_ARRAY', 'DELTA_BYTE_ARRAY', 'RLE_DICTIONARY', 'BYTE_STREAM_SPLIT', 'ALP'];
+        System.Object       value;
+        int                 mode;
+        int                 i;
+        int                 valueIndex = any2Int(_firstRow) * columnCount + _column - 1;
+
+        switch (pageEncoding)
+        {
+            case #EncodingPlain:
+                mode = 1;
+                boolBits = 0;
+                break;
+
+            case #EncodingPlainDictionary, #EncodingRleDictionary:
+                if (CLRInterop::isNull(dictionary))
+                {
+                    throw error(strFmt("Column %1: the dictionary page is missing", columnName[_column]));
+                }
+                mode = 2;
+                this.hybridInit(pageStream.ReadByte());
+                break;
+
+            case #EncodingRle:
+                if (physicalType[_column] != #TypeBoolean)
+                {
+                    throw error(strFmt("Column %1: RLE encoding of values is supported only for booleans", columnName[_column]));
+                }
+                mode = 3;
+                pageReader.ReadInt32();
+                this.hybridInit(1);
+                break;
+
+            default:
+                throw error(strFmt("Column %1: encoding %2 is not supported", columnName[_column],
+                    (pageEncoding >= 0 && pageEncoding < conLen(encodingNames)) ? conPeek(encodingNames, pageEncoding + 1) : int2Str(pageEncoding)));
+        }
+
+        for (i = 1; i <= pageNumValues; i++)
+        {
+            if (_hasLevels && !defLevels[i])
+            {
+                valueIndex += columnCount;
+                continue;
+            }
+
+            switch (mode)
+            {
+                case 1:
+                    value = this.readPlainValue(_column);
+                    break;
+                case 2:
+                    value = dictionary.GetValue(this.hybridNext());
+                    break;
+                default:
+                    value = (this.hybridNext() == 1);
+            }
+
+            allValues.SetValue(value, valueIndex);
+            valueIndex += columnCount;
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readPlainValue</Name>
+				<Source><![CDATA[
+    private System.Object readPlainValue(int _column)
+    {
+        System.Object   res;
+        int64           nanos;
+        int             julianDay;
+
+        switch (physicalType[_column])
+        {
+            case #TypeBoolean:
+                if (!boolBits)
+                {
+                    boolByte = pageStream.ReadByte();
+                    boolBits = 8;
+                }
+                res = (boolByte mod 2) == 1;
+                boolByte = boolByte div 2;
+                boolBits--;
+                break;
+
+            case #TypeInt32:
+                res = this.convertInt32(_column, pageReader.ReadInt32());
+                break;
+
+            case #TypeInt64:
+                res = this.convertInt64(_column, pageReader.ReadInt64());
+                break;
+
+            case #TypeInt96:
+                nanos = pageReader.ReadInt64();
+                julianDay = pageReader.ReadInt32();
+                res = new System.DateTime(epochTicks + (julianDay - 2440588) * ticksPerDay + nanos div 100, System.DateTimeKind::Utc);
+                break;
+
+            case #TypeFloat:
+                res = pageReader.ReadSingle();
+                break;
+
+            case #TypeDouble:
+                res = pageReader.ReadDouble();
+                break;
+
+            case #TypeByteArray:
+                res = this.convertBytes(_column, pageReader.ReadInt32());
+                break;
+
+            case #TypeFixedLenByteArray:
+                res = this.convertBytes(_column, typeLength[_column]);
+                break;
+        }
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>convertInt32</Name>
+				<Source><![CDATA[
+    private System.Object convertInt32(int _column, int _value)
+    {
+        System.Object   res;
+        int64           value = _value;
+
+        switch (valueKind[_column])
+        {
+            case #ValueDate:
+                res = new System.DateTime(epochTicks + value * ticksPerDay, System.DateTimeKind::Utc);
+                break;
+            case #ValueTime:
+                res = new System.TimeSpan(value * 10000);
+                break;
+            case #ValueUInt32:
+                res = value >= 0 ? value : value + 0x100000000;
+                break;
+            case #ValueDecimal:
+                res = this.decimalFromInt64(_column, value);
+                break;
+            default:
+                res = _value;
+        }
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>convertInt64</Name>
+				<Source><![CDATA[
+    private System.Object convertInt64(int _column, int64 _value)
+    {
+        System.Object   res;
+        int64           ticks;
+
+        switch (valueKind[_column])
+        {
+            case #ValueTimestamp, #ValueTime:
+                switch (timeUnit[_column])
+                {
+                    case #UnitMillis:
+                        ticks = _value * 10000;
+                        break;
+                    case #UnitNanos:
+                        ticks = _value div 100;
+                        break;
+                    default:
+                        ticks = _value * 10;
+                }
+                if (valueKind[_column] == #ValueTime)
+                {
+                    res = new System.TimeSpan(ticks);
+                }
+                else
+                {
+                    res = new System.DateTime(epochTicks + ticks, System.DateTimeKind::Utc);
+                }
+                break;
+
+            case #ValueDecimal:
+                res = this.decimalFromInt64(_column, _value);
+                break;
+
+            default:
+                res = _value;
+        }
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>convertBytes</Name>
+				<Source><![CDATA[
+    private System.Object convertBytes(int _column, int _length)
+    {
+        System.Object res;
+
+        switch (valueKind[_column])
+        {
+            case #ValueString:
+                res = utf8.GetString(pageReader.ReadBytes(_length));
+                break;
+            case #ValueDecimal:
+                res = this.decimalFromBytes(_column, _length);
+                break;
+            case #ValueUuid:
+                res = this.uuidFromBytes();
+                break;
+            default:
+                res = pageReader.ReadBytes(_length);
+        }
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>decimalFromInt64</Name>
+				<Source><![CDATA[
+    private System.Object decimalFromInt64(int _column, int64 _unscaled)
+    {
+        boolean isPositive = _unscaled >= 0;
+        int64   magnitude = isPositive ? _unscaled : -_unscaled;
+        int64   low = magnitude mod 0x100000000;
+        int64   high = magnitude div 0x100000000;
+
+        if (low > 2147483647)
+        {
+            low -= 0x100000000;
+        }
+        if (high > 2147483647)
+        {
+            high -= 0x100000000;
+        }
+        return this.makeSqlDecimal(_column, isPositive, any2Int(low), any2Int(high), 0, 0);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>decimalFromBytes</Name>
+				<Source><![CDATA[
+    private System.Object decimalFromBytes(int _column, int _length)
+    {
+        int     b[16];
+        int     k;
+        int     v;
+        int     carry;
+        boolean isNegative;
+
+        if (_length > 16)
+        {
+            throw error(strFmt("Column %1: decimals longer than 16 bytes are not supported", columnName[_column]));
+        }
+
+        for (k = _length; k >= 1; k--)
+        {
+            b[k] = pageStream.ReadByte();
+        }
+        isNegative = _length > 0 && b[_length] >= 128;
+        for (k = _length + 1; k <= 16; k++)
+        {
+            b[k] = isNegative ? 255 : 0;
+        }
+
+        if (isNegative)
+        {
+            carry = 1;
+            for (k = 1; k <= 16; k++)
+            {
+                v = 255 - b[k] + carry;
+                b[k] = v & 255;
+                carry = v >> 8;
+            }
+        }
+
+        return this.makeSqlDecimal(_column, !isNegative,
+            b[1] | (b[2] << 8) | (b[3] << 16) | (b[4] << 24),
+            b[5] | (b[6] << 8) | (b[7] << 16) | (b[8] << 24),
+            b[9] | (b[10] << 8) | (b[11] << 16) | (b[12] << 24),
+            b[13] | (b[14] << 8) | (b[15] << 16) | (b[16] << 24));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>makeSqlDecimal</Name>
+				<Source><![CDATA[
+    private System.Object makeSqlDecimal(int _column, boolean _isPositive, int _data1, int _data2, int _data3, int _data4)
+    {
+        System.Data.SqlTypes.SqlDecimal res = new System.Data.SqlTypes.SqlDecimal(
+            System.Convert::ToByte(precision[_column] ? precision[_column] : 38),
+            System.Convert::ToByte(scale[_column]),
+            _isPositive,
+            _data1, _data2, _data3, _data4);
+
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>uuidFromBytes</Name>
+				<Source><![CDATA[
+    private System.Object uuidFromBytes()
+    {
+        container               byteOrder = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+        int                     u[16];
+        int                     k;
+        System.IO.MemoryStream  guidBytes = new System.IO.MemoryStream();
+        System.Guid             res;
+
+        for (k = 1; k <= 16; k++)
+        {
+            u[k] = pageStream.ReadByte();
+        }
+        for (k = 1; k <= 16; k++)
+        {
+            guidBytes.WriteByte(System.Convert::ToByte(u[conPeek(byteOrder, k) + 1]));
+        }
+        res = new System.Guid(guidBytes.ToArray());
+
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>hybridInit</Name>
+				<Source><![CDATA[
+    private void hybridInit(int _bitWidth)
+    {
+        hybridBitWidth = _bitWidth;
+        hybridRemaining = 0;
+        hybridBuffer = 0;
+        hybridBufferBits = 0;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>hybridNext</Name>
+				<Source><![CDATA[
+    private int hybridNext()
+    {
+        int     header;
+        int     byteCount;
+        int     i;
+        int64   runValue;
+        int64   res;
+
+        if (hybridRemaining <= 0)
+        {
+            header = any2Int(pageVarintReader.readVarint());
+            if (header mod 2 == 0)
+            {
+                hybridIsRle = true;
+                hybridRemaining = header div 2;
+                byteCount = (hybridBitWidth + 7) div 8;
+                runValue = 0;
+                for (i = 0; i < byteCount; i++)
+                {
+                    runValue += pageStream.ReadByte() * pow2[8 * i + 1];
+                }
+                hybridValue = any2Int(runValue);
+            }
+            else
+            {
+                hybridIsRle = false;
+                hybridRemaining = (header div 2) * 8;
+                hybridBuffer = 0;
+                hybridBufferBits = 0;
+            }
+        }
+        hybridRemaining--;
+
+        if (hybridIsRle)
+        {
+            return hybridValue;
+        }
+
+        while (hybridBufferBits < hybridBitWidth)
+        {
+            hybridBuffer += pageStream.ReadByte() * pow2[hybridBufferBits + 1];
+            hybridBufferBits += 8;
+        }
+        res = hybridBuffer mod pow2[hybridBitWidth + 1];
+        hybridBuffer = hybridBuffer div pow2[hybridBitWidth + 1];
+        hybridBufferBits -= hybridBitWidth;
+
+        return any2Int(res);
+    }
+
+]]></Source>
+			</Method>
+		</Methods>
+	</SourceCode>
+</AxClass>

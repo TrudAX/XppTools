@@ -1,0 +1,530 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AxClass xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+	<Name>DEVIntegSqlDataTableHelper</Name>
+	<SourceCode>
+		<Declaration><![CDATA[
+using System.Data.SqlClient;
+
+/// <summary>
+/// Reads a SQL query into System.Data.DataTable chunks (openQuery, readRows) and bulk inserts DataTables into a SQL table
+/// in one transaction (beginInsert, insertRows, commitInsert). Always call close, also after an error.
+/// It uses its own connection to the application database, outside the X++ transaction.
+/// Decimal columns are read as SqlDecimal with the extended properties Precision and Scale:
+/// numeric(32,16) values from about 7.9e12 don't fit into System.Decimal.
+/// insertRows maps the columns by name; computed and rowversion columns of the table are skipped, table columns missing in the data get their default values.
+/// Text for a uniqueidentifier column (a Parquet file has GUIDs as strings) goes through a computed Guid column that insertRows adds to the DataTable.
+/// </summary>
+/// <remarks>
+/// Read a query in chunks of 100,000 rows:
+///     DEVIntegSqlDataTableHelper  sqlHelper = DEVIntegSqlDataTableHelper::construct();
+///     System.Data.DataTable       dataTable;
+///     try
+///     {
+///         sqlHelper.openQuery('SELECT * FROM CUSTGROUP');
+///         while (!sqlHelper.isEndOfData())
+///         {
+///             dataTable = sqlHelper.readRows(100000);
+///         }
+///     }
+///     finally
+///     {
+///         sqlHelper.close();
+///     }
+/// Insert DataTables into a SQL table, all rows or none (one helper object either reads or inserts):
+///     try
+///     {
+///         sqlHelper.beginInsert('CUSTGROUP_COPY');
+///         sqlHelper.insertRows(dataTable);        // once per DataTable
+///         sqlHelper.commitInsert();
+///     }
+///     finally
+///     {
+///         sqlHelper.close();                      // without commitInsert the rows are rolled back
+///     }
+/// </remarks>
+public class DEVIntegSqlDataTableHelper
+{
+    SqlConnection           connection;
+    SqlCommand              command;
+    SqlDataReader           reader;
+    SqlTransaction          transaction;
+    SqlBulkCopy             bulkCopy;
+    System.Data.DataTable   templateTable;
+    int                     columnCount;
+    boolean                 isSqlDecimal[];
+    boolean                 isEndOfData;
+    int                     commandTimeout;
+    str                     insertTableName;
+    boolean                 isMappingDefined;
+    Map                     destinationColumns;
+    container               guidColumns;
+}
+]]></Declaration>
+		<Methods>
+			<Method>
+				<Name>construct</Name>
+				<Source><![CDATA[
+    public static DEVIntegSqlDataTableHelper construct()
+    {
+        return new DEVIntegSqlDataTableHelper();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>parmCommandTimeout</Name>
+				<Source><![CDATA[
+    public int parmCommandTimeout(int _commandTimeout = commandTimeout)
+    {
+        commandTimeout = _commandTimeout;
+        return commandTimeout;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>connectionString</Name>
+				<Source><![CDATA[
+    /// <remarks>
+    /// SqlSystem::managedConnectionString() is InternalUseOnly outside of the Microsoft models; DMFParameters is public.
+    /// It can point to a read-only replica, ReadWrite gives the primary.
+    /// </remarks>
+    public static str connectionString()
+    {
+        SqlConnectionStringBuilder builder = new SqlConnectionStringBuilder(DMFParameters::getReadOnlyConnectionString());
+
+        builder.ApplicationIntent = ApplicationIntent::ReadWrite;
+
+        return builder.ConnectionString;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>quotedTableName</Name>
+				<Source><![CDATA[
+    public static str quotedTableName(str _sqlTableName)
+    {
+        str         allowedChars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.';
+        container   parts;
+
+        if (!_sqlTableName || strKeep(_sqlTableName, allowedChars) != _sqlTableName)
+        {
+            throw error(strFmt("Invalid SQL table name '%1'", _sqlTableName));
+        }
+
+        parts = str2con(_sqlTableName, '.', false);
+        switch (conLen(parts))
+        {
+            case 1:
+                return strFmt('[dbo].[%1]', _sqlTableName);
+            case 2:
+                return strFmt('[%1].[%2]', conPeek(parts, 1), conPeek(parts, 2));
+        }
+        throw error(strFmt("Invalid SQL table name '%1'", _sqlTableName));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>openConnection</Name>
+				<Source><![CDATA[
+    private void openConnection()
+    {
+        connection = new SqlConnection(DEVIntegSqlDataTableHelper::connectionString());
+        connection.Open();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>openQuery</Name>
+				<Source><![CDATA[
+    public void openQuery(str _sqlText)
+    {
+        this.openConnection();
+
+        command = connection.CreateCommand();
+        command.CommandText = _sqlText;
+        command.CommandTimeout = commandTimeout;
+
+        reader = command.ExecuteReader();
+        isEndOfData = false;
+
+        this.initTemplateTable();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>isEndOfData</Name>
+				<Source><![CDATA[
+    public boolean isEndOfData()
+    {
+        return isEndOfData;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>initTemplateTable</Name>
+				<Source><![CDATA[
+    private void initTemplateTable()
+    {
+        System.Data.DataTable                   schemaTable = reader.GetSchemaTable();
+        System.Data.DataRowCollection           schemaRows = schemaTable.Rows;
+        System.Data.DataRow                     schemaRow;
+        System.Data.DataColumnCollection        columns;
+        System.Data.DataColumn                  column;
+        System.Data.PropertyCollection   properties;
+        str                                     name;
+        str                                     baseName;
+        str                                     dataTypeName;
+        int                                     c;
+        int                                     n;
+
+        templateTable = new System.Data.DataTable();
+        columns = templateTable.Columns;
+        columnCount = reader.FieldCount;
+
+        for (c = 1; c <= columnCount; c++)
+        {
+            name = reader.GetName(c - 1);
+            if (!name)
+            {
+                name = strFmt('Column%1', c);
+            }
+            baseName = name;
+            n = 1;
+            while (columns.Contains(name))
+            {
+                n++;
+                name = baseName + int2Str(n);
+            }
+
+            dataTypeName = reader.GetDataTypeName(c - 1);
+            isSqlDecimal[c] = (dataTypeName == 'decimal' || dataTypeName == 'numeric');
+
+            if (isSqlDecimal[c])
+            {
+                column = new System.Data.DataColumn(name, reader.GetProviderSpecificFieldType(c - 1));
+                schemaRow = schemaRows.get_Item(c - 1);
+                properties = column.ExtendedProperties;
+                properties.Add('Precision', System.Convert::ToInt32(schemaRow.get_Item('NumericPrecision')));
+                properties.Add('Scale', System.Convert::ToInt32(schemaRow.get_Item('NumericScale')));
+            }
+            else
+            {
+                column = new System.Data.DataColumn(name, reader.GetFieldType(c - 1));
+            }
+            columns.Add(column);
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readRows</Name>
+				<Source><![CDATA[
+    public System.Data.DataTable readRows(int _maxRows)
+    {
+        System.Data.DataTable   dataTable = templateTable.Clone();
+        System.Object[]         values = new System.Object[columnCount]();
+        int                     rowCount;
+        int                     c;
+
+        dataTable.BeginLoadData();
+        while (!isEndOfData && (!_maxRows || rowCount < _maxRows))
+        {
+            if (!reader.Read())
+            {
+                isEndOfData = true;
+                break;
+            }
+
+            for (c = 0; c < columnCount; c++)
+            {
+                if (isSqlDecimal[c + 1] && !reader.IsDBNull(c))
+                {
+                    values.SetValue(reader.GetSqlDecimal(c), c);
+                }
+                else
+                {
+                    values.SetValue(reader.GetValue(c), c);
+                }
+            }
+            dataTable.LoadDataRow(values, true);
+            rowCount++;
+        }
+        dataTable.EndLoadData();
+
+        return dataTable;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>beginInsert</Name>
+				<Source><![CDATA[
+    public void beginInsert(str _sqlTableName)
+    {
+        insertTableName = DEVIntegSqlDataTableHelper::quotedTableName(_sqlTableName);
+
+        this.openConnection();
+        transaction = connection.BeginTransaction();
+
+        this.readDestinationColumns();
+
+        bulkCopy = new SqlBulkCopy(connection, SqlBulkCopyOptions::KeepIdentity | SqlBulkCopyOptions::TableLock, transaction);
+        bulkCopy.DestinationTableName = insertTableName;
+        bulkCopy.BulkCopyTimeout = commandTimeout;
+        isMappingDefined = false;
+        guidColumns = conNull();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>readDestinationColumns</Name>
+				<Source><![CDATA[
+    private void readDestinationColumns()
+    {
+        SqlCommand      schemaCommand = connection.CreateCommand();
+        SqlDataReader   schemaReader;
+        SqlParameterCollection parameters;
+        str             name;
+        boolean         isSkipped;
+        boolean         isGuid;
+
+        schemaCommand.Transaction = transaction;
+        schemaCommand.CommandText = 'SELECT c.name, CAST(CASE WHEN c.is_computed = 1 OR c.system_type_id = 189 THEN 1 ELSE 0 END AS int),'
+                                  + ' CAST(CASE WHEN c.system_type_id = 36 THEN 1 ELSE 0 END AS int)'
+                                  + ' FROM sys.columns c WHERE c.object_id = OBJECT_ID(@tableName) ORDER BY c.column_id';
+        parameters = schemaCommand.Parameters;
+        parameters.AddWithValue('@tableName', insertTableName);
+
+        destinationColumns = new Map(Types::String, Types::Container);
+
+        schemaReader = schemaCommand.ExecuteReader();
+        try
+        {
+            while (schemaReader.Read())
+            {
+                name = schemaReader.GetString(0);
+                isSkipped = schemaReader.GetInt32(1) == 1;
+                isGuid = schemaReader.GetInt32(2) == 1;
+                destinationColumns.insert(name, [name, isSkipped, isGuid]);
+            }
+        }
+        finally
+        {
+            schemaReader.Close();
+        }
+
+        if (!destinationColumns.elements())
+        {
+            throw error(strFmt("Table %1 doesn't exist", insertTableName));
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>insertRows</Name>
+				<Source><![CDATA[
+    public void insertRows(System.Data.DataTable _dataTable)
+    {
+        if (!isMappingDefined)
+        {
+            this.defineColumnMappings(_dataTable);
+        }
+        this.addGuidColumns(_dataTable);
+        bulkCopy.WriteToServer(_dataTable);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>guidColumnName</Name>
+				<Source><![CDATA[
+    private static str guidColumnName(str _columnName)
+    {
+        return _columnName + '__guid';
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>addGuidColumns</Name>
+				<Source><![CDATA[
+    private void addGuidColumns(System.Data.DataTable _dataTable)
+    {
+        System.Data.DataColumnCollection    columns = _dataTable.Columns;
+        System.Data.DataColumn              column;
+        str                                 name;
+        str                                 expressionName;
+        int                                 i;
+
+        for (i = 1; i <= conLen(guidColumns); i++)
+        {
+            name = conPeek(guidColumns, i);
+
+            if (!columns.Contains(DEVIntegSqlDataTableHelper::guidColumnName(name)))
+            {
+                // in a DataColumn expression \ and ] of a column name are escaped with \
+                expressionName = strReplace(strReplace(name, '\\', '\\\\'), ']', '\\]');
+
+                column = new System.Data.DataColumn(DEVIntegSqlDataTableHelper::guidColumnName(name), System.Type::GetType('System.Guid'),
+                    strFmt('Convert([%1], \'System.Guid\')', expressionName));
+                columns.Add(column);
+            }
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>lastClrErrorMessage</Name>
+				<Source><![CDATA[
+    public static str lastClrErrorMessage()
+    {
+        System.Exception    exception = CLRInterop::getLastException();
+        System.Type         exceptionType;
+        str                 res;
+
+        while (!CLRInterop::isNull(exception))
+        {
+            exceptionType = exception.GetType();
+
+            // a call through reflection wraps the real exception, the text of the wrapper says nothing
+            if (exceptionType.FullName != 'System.Reflection.TargetInvocationException')
+            {
+                res += (res ? ' ' : '') + exception.Message;
+            }
+            exception = exception.InnerException;
+        }
+
+        return res ? res : "Unknown .NET error";
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>defineColumnMappings</Name>
+				<Source><![CDATA[
+    private void defineColumnMappings(System.Data.DataTable _dataTable)
+    {
+        SqlBulkCopyColumnMappingCollection  mappings = bulkCopy.ColumnMappings;
+        System.Data.DataColumnCollection    columns = _dataTable.Columns;
+        System.Data.DataColumn              column;
+        Set                                 mappedColumns = new Set(Types::String);
+        MapEnumerator                       destinationEnumerator;
+        str                                 name;
+        str                                 destinationName;
+        str                                 skippedNames;
+        str                                 defaultNames;
+        System.Type                         columnType;
+        boolean                             isSkipped;
+        boolean                             isGuid;
+        int                                 c;
+
+        for (c = 0; c < columns.Count; c++)
+        {
+            column = columns.get_Item(c);
+            name = column.ColumnName;
+            columnType = column.DataType;
+
+            if (!destinationColumns.exists(name))
+            {
+                throw error(strFmt("Column %1 doesn't exist in table %2", name, insertTableName));
+            }
+            [destinationName, isSkipped, isGuid] = destinationColumns.lookup(name);
+
+            if (isSkipped)
+            {
+                skippedNames += (skippedNames ? ', ' : '') + destinationName;
+            }
+            else if (isGuid && columnType.FullName == 'System.String')
+            {
+                // SqlBulkCopy doesn't convert text to uniqueidentifier: the computed Guid column is sent instead
+                guidColumns += name;
+                mappings.Add(DEVIntegSqlDataTableHelper::guidColumnName(name), destinationName);
+                mappedColumns.add(destinationName);
+            }
+            else
+            {
+                mappings.Add(name, destinationName);
+                mappedColumns.add(destinationName);
+            }
+        }
+
+        destinationEnumerator = destinationColumns.getEnumerator();
+        while (destinationEnumerator.moveNext())
+        {
+            [destinationName, isSkipped] = destinationEnumerator.currentValue();
+            if (!isSkipped && !mappedColumns.in(destinationName))
+            {
+                defaultNames += (defaultNames ? ', ' : '') + destinationName;
+            }
+        }
+
+        if (skippedNames)
+        {
+            info(strFmt("Columns that SQL Server fills are skipped: %1", skippedNames));
+        }
+        if (defaultNames)
+        {
+            warning(strFmt("Columns missing in the data get their default values: %1", defaultNames));
+        }
+        isMappingDefined = true;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>commitInsert</Name>
+				<Source><![CDATA[
+    public void commitInsert()
+    {
+        transaction.Commit();
+        transaction = null;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>close</Name>
+				<Source><![CDATA[
+    public void close()
+    {
+        if (!CLRInterop::isNull(reader))
+        {
+            if (!isEndOfData)
+            {
+                command.Cancel();
+            }
+            reader.Close();
+            reader = null;
+        }
+        if (!CLRInterop::isNull(bulkCopy))
+        {
+            bulkCopy.Close();
+            bulkCopy = null;
+        }
+        if (!CLRInterop::isNull(transaction))
+        {
+            transaction.Rollback();
+            transaction = null;
+        }
+        if (!CLRInterop::isNull(connection))
+        {
+            connection.Close();
+            connection = null;
+        }
+    }
+
+]]></Source>
+			</Method>
+		</Methods>
+	</SourceCode>
+</AxClass>

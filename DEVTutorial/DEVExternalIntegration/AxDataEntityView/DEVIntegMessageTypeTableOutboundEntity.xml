@@ -137,6 +137,18 @@ public class DEVIntegMessageTypeTableOutboundEntity extends common
 		</AxDataEntityViewField>
 		<AxDataEntityViewField xmlns=""
 			i:type="AxDataEntityViewMappedField">
+			<Name>SQLRowsPerFile</Name>
+			<DataField>SQLRowsPerFile</DataField>
+			<DataSource>DEVIntegMessageTypeTableOutbound</DataSource>
+		</AxDataEntityViewField>
+		<AxDataEntityViewField xmlns=""
+			i:type="AxDataEntityViewMappedField">
+			<Name>SQLCompletionFile</Name>
+			<DataField>SQLCompletionFile</DataField>
+			<DataSource>DEVIntegMessageTypeTableOutbound</DataSource>
+		</AxDataEntityViewField>
+		<AxDataEntityViewField xmlns=""
+			i:type="AxDataEntityViewMappedField">
 			<Name>CompanyRange</Name>
 			<DataField>CompanyRange</DataField>
 			<DataSource>DEVIntegMessageTypeTableOutbound</DataSource>

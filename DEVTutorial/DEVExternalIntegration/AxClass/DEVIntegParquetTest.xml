@@ -1,0 +1,638 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AxClass xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+	<Name>DEVIntegParquetTest</Name>
+	<SourceCode>
+		<Declaration><![CDATA[
+/// <summary>
+/// Development tests of DEVIntegParquetWriter and DEVIntegParquetReader, run from an X++ script. The results go to the infolog.
+/// </summary>
+/// <remarks>
+/// Every supported column type through the writer and the reader; returns the number of differences:
+///     DEVIntegParquetTest::roundTripTypes();
+/// A SQL query through the writer and the reader, all values compared:
+///     DEVIntegParquetTest::roundTripQuery('SELECT TOP 1000 * FROM CUSTTABLE');
+/// Columns and first rows of a file that an outbound message type exported:
+///     DEVIntegParquetTest::describeOutboundFile('CustGroupExport', 'CustGroup_20260101_120000.parquet');
+/// </remarks>
+public class DEVIntegParquetTest
+{
+}
+]]></Declaration>
+		<Methods>
+			<Method>
+				<Name>roundTripTypes</Name>
+				<Source><![CDATA[
+    public static int roundTripTypes(boolean _isCompressed = true, str _dumpFile = '')
+    {
+        System.Data.DataTable           expected = DEVIntegParquetTest::typesDataTable();
+        System.Data.DataTable           part1 = expected.Clone();
+        System.Data.DataTable           part2 = expected.Clone();
+        System.Data.DataRowCollection   expectedRows = expected.Rows;
+        System.Data.DataTable           actual;
+        System.Data.DataRow             row;
+        System.IO.MemoryStream          fileStream;
+        DEVIntegParquetWriter           parquetWriter = DEVIntegParquetWriter::construct();
+        DEVIntegParquetReader           parquetReader = DEVIntegParquetReader::construct();
+        System.Globalization.CultureInfo invariantCulture = System.Globalization.CultureInfo::InvariantCulture;
+        int                             r;
+        int                             res;
+
+        for (r = 0; r < expectedRows.Count; r++)
+        {
+            if (r < 2)
+            {
+                part1.ImportRow(expectedRows.get_Item(r));
+            }
+            else
+            {
+                part2.ImportRow(expectedRows.get_Item(r));
+            }
+        }
+
+        parquetWriter.parmIsCompressed(_isCompressed);
+        parquetWriter.writeRowGroup(part1);
+        parquetWriter.writeRowGroup(part2);
+        fileStream = parquetWriter.finish();
+        if (_dumpFile)
+        {
+            System.IO.File::WriteAllBytes(System.IO.Path::Combine(System.IO.Path::GetTempPath(), _dumpFile), fileStream.ToArray());
+            info(strFmt("Saved %1", System.IO.Path::Combine(System.IO.Path::GetTempPath(), _dumpFile)));
+        }
+
+        parquetReader.open(fileStream);
+        info(strFmt("Types file: %1 bytes, %2 rows, %3 row groups, compressed %4", fileStream.Length, parquetReader.numberOfRows(), parquetReader.rowGroupCount(), _isCompressed));
+
+        actual = parquetReader.readAll();
+        res = DEVIntegParquetTest::compareDataTables(expected, actual, 'Types round trip');
+
+        row = expectedRows.get_Item(0);
+        info(strFmt("Double in the DataTable: %1", System.String::Format(invariantCulture, '{0:R}', row.get_Item('Double'))));
+        expectedRows = actual.Rows;
+        row = expectedRows.get_Item(0);
+        info(strFmt("Double read back: %1, type %2", System.String::Format(invariantCulture, '{0:R}', row.get_Item('Double')), DEVIntegParquetTest::typeName(row.get_Item('Double'))));
+
+        actual = parquetReader.readRowGroup(2);
+        expectedRows = actual.Rows;
+        info(strFmt("Row group 2 has %1 rows", expectedRows.Count));
+
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>saveInfolog</Name>
+				<Source><![CDATA[
+    public static void saveInfolog(int _fromLine, str _fileName)
+    {
+        SysInfologEnumerator    enumerator = SysInfologEnumerator::newData(infolog.copy(_fromLine + 1, infologLine()));
+        str                     text = strFmt('%1 UTC\r\n', DateTimeUtil::toStr(DateTimeUtil::utcNow()));
+
+        while (enumerator.moveNext())
+        {
+            text += enumerator.currentMessage() + '\r\n';
+        }
+        System.IO.File::AppendAllText(System.IO.Path::Combine(System.IO.Path::GetTempPath(), _fileName), text);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>profileResultSet</Name>
+				<Source><![CDATA[
+    public static void profileResultSet(str _sqlText, int _buildText = 0)
+    {
+        System.Text.StringBuilder       stringBuilder = new System.Text.StringBuilder();
+        Connection                      connection = new Connection();
+        Statement                       statement = connection.createStatement();
+        SqlStatementExecutePermission   permission = new SqlStatementExecutePermission(_sqlText);
+        System.Diagnostics.Stopwatch    stopwatch = System.Diagnostics.Stopwatch::StartNew();
+        ResultSet                       resultSet;
+        ResultSetMetaData               metaData;
+        TextBuffer                      textBuffer = new TextBuffer();
+        int                             columnCount;
+        int                             rowCount;
+        int                             i;
+        int64                           chars;
+        str                             value;
+
+        permission.assert();
+        resultSet = statement.executeQueryWithParameters(_sqlText, SqlParams::create());
+        metaData = resultSet.getMetaData();
+
+        while (resultSet.next())
+        {
+            if (! columnCount)
+            {
+                columnCount = metaData.getColumnCount();
+            }
+            for (i = 1; i <= columnCount; i++)
+            {
+                value = resultSet.getString(i);
+                chars += strLen(value);
+                if (_buildText == 1)
+                {
+                    textBuffer.appendText(value);
+                    textBuffer.appendText(',');
+                }
+                else if (_buildText == 2)
+                {
+                    stringBuilder.Append(value);
+                    stringBuilder.Append(',');
+                }
+            }
+            rowCount++;
+            if (rowCount mod 1000 == 0)
+            {
+                textBuffer = new TextBuffer();
+                stringBuilder.Clear();
+            }
+        }
+
+        info(strFmt("%1 rows, %2 columns, %3 characters, build text %4: %5 s",
+            rowCount, columnCount, chars, _buildText, num2Str(stopwatch.ElapsedMilliseconds / 1000, 0, 1, 1, 0)));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>runExport</Name>
+				<Source><![CDATA[
+    public static void runExport(DEVIntegMessageTypeIdOutbound _messageTypeIdOutbound, str _logFile = '')
+    {
+        DEVIntegMessageTypeTableOutbound    messageTypeTableOutbound = DEVIntegMessageTypeTableOutbound::find(_messageTypeIdOutbound);
+        DEVIntegExportBulkBase              exportObject = messageTypeTableOutbound.getBulkExportClass();
+        System.Diagnostics.Stopwatch        stopwatch = System.Diagnostics.Stopwatch::StartNew();
+        int                                 fromLine = infologLine();
+
+        exportObject.parmMessageTypeIdOutbound(_messageTypeIdOutbound);
+        exportObject.runOperation();
+
+        info(strFmt("Export %1 total %2 s", _messageTypeIdOutbound, num2Str(stopwatch.ElapsedMilliseconds / 1000, 0, 1, 1, 0)));
+        if (_logFile)
+        {
+            DEVIntegParquetTest::saveInfolog(fromLine, _logFile);
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>restoreFromOutboundFile</Name>
+				<Source><![CDATA[
+    public static void restoreFromOutboundFile(DEVIntegMessageTypeIdOutbound _messageTypeIdOutbound, Filename _fileName, str _sqlTableName, str _logFile = '')
+    {
+        System.Diagnostics.Stopwatch    stopwatch = System.Diagnostics.Stopwatch::StartNew();
+        int                             fromLine = infologLine();
+
+        try
+        {
+            DEVIntegParquetSqlRestore::restoreFromOutboundFile(_messageTypeIdOutbound, _fileName, _sqlTableName);
+            info(strFmt("Restore of %1 total %2 s", _sqlTableName, num2Str(stopwatch.ElapsedMilliseconds / 1000, 0, 1, 1, 0)));
+        }
+        catch
+        {
+            error(strFmt("Restore of %1 failed after %2 s", _sqlTableName, num2Str(stopwatch.ElapsedMilliseconds / 1000, 0, 1, 1, 0)));
+        }
+        if (_logFile)
+        {
+            DEVIntegParquetTest::saveInfolog(fromLine, _logFile);
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>probeClrCalls</Name>
+				<Source><![CDATA[
+    public static void probeClrCalls()
+    {
+        System.IO.MemoryStream              stream = new System.IO.MemoryStream();
+        System.IO.BinaryWriter              writer = new System.IO.BinaryWriter(stream);
+        System.Globalization.CultureInfo    invariantCulture = System.Globalization.CultureInfo::InvariantCulture;
+        System.Object                       boxedLong = System.Int64::Parse('1700000000000000');
+        System.Object                       boxedDouble = System.Double::Parse('0.30000000000000004', invariantCulture);
+        System.Object                       boxedSingle = System.Single::Parse('3.1415927', invariantCulture);
+        int64                               big = 0x100000000 * 1000;
+        int64                               position;
+
+        position = stream.Position;
+        writer.Write(big);
+        info(strFmt("Write(int64 variable): %1 bytes", stream.Position - position));
+
+        position = stream.Position;
+        writer.Write(big div 10);
+        info(strFmt("Write(int64 div 10): %1 bytes, value %2 (expected 429496729600)", stream.Position - position, big div 10));
+
+        position = stream.Position;
+        writer.Write(System.Convert::ToInt64(boxedLong));
+        info(strFmt("Write(Convert::ToInt64): %1 bytes", stream.Position - position));
+
+        position = stream.Position;
+        writer.Write(System.Convert::ToDouble(boxedDouble));
+        info(strFmt("Write(Convert::ToDouble): %1 bytes", stream.Position - position));
+
+        position = stream.Position;
+        writer.Write(System.Convert::ToSingle(boxedSingle));
+        info(strFmt("Write(Convert::ToSingle): %1 bytes", stream.Position - position));
+
+        position = stream.Position;
+        writer.Write(System.Convert::ToInt32(boxedSingle));
+        info(strFmt("Write(Convert::ToInt32): %1 bytes", stream.Position - position));
+
+        info(strFmt("int64 mod/div: %1 %2 (expected 3 613566756571)", big mod 7, big div 7));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>typesDataTable</Name>
+				<Source><![CDATA[
+    private static System.Data.DataTable typesDataTable()
+    {
+        System.Data.DataTable               dataTable = new System.Data.DataTable();
+        System.Data.DataColumnCollection    columns = dataTable.Columns;
+        System.Data.DataRowCollection       dataRows = dataTable.Rows;
+        System.Data.DataColumn              column;
+        System.Data.PropertyCollection properties;
+        System.Data.DataRow                 row;
+        System.Globalization.CultureInfo    invariantCulture = System.Globalization.CultureInfo::InvariantCulture;
+        System.Data.SqlTypes.SqlDecimal     sqlDecimal;
+
+        columns.Add('Str', System.Type::GetType('System.String'));
+        columns.Add('Int', System.Type::GetType('System.Int32'));
+        columns.Add('Short', System.Type::GetType('System.Int16'));
+        columns.Add('Byte', System.Type::GetType('System.Byte'));
+        columns.Add('Long', System.Type::GetType('System.Int64'));
+        columns.Add('Bool', System.Type::GetType('System.Boolean'));
+        columns.Add('Double', System.Type::GetType('System.Double'));
+        columns.Add('Float', System.Type::GetType('System.Single'));
+        sqlDecimal = new System.Data.SqlTypes.SqlDecimal(0);
+        column = columns.Add('Dec', DEVIntegParquetTest::objectType(sqlDecimal));
+        properties = column.ExtendedProperties;
+        properties.Add('Precision', 32);
+        properties.Add('Scale', 16);
+        columns.Add('DecNet', System.Type::GetType('System.Decimal'));
+        columns.Add('Date', System.Type::GetType('System.DateTime'));
+        columns.Add('Guid', System.Type::GetType('System.Guid'));
+        columns.Add('Bin', System.Type::GetType('System.Byte[]'));
+        columns.Add('Time span', System.Type::GetType('System.TimeSpan'));
+        columns.Add('AllNull', System.Type::GetType('System.String'));
+
+        row = dataTable.NewRow();
+        row.set_Item('Str', 'abc');
+        row.set_Item('Int', 0);
+        row.set_Item('Short', System.Convert::ToInt16(-32768));
+        row.set_Item('Byte', System.Convert::ToByte(255));
+        row.set_Item('Long', 0x7fffffffffffffff);
+        row.set_Item('Bool', true);
+        row.set_Item('Double', System.Double::Parse('0.30000000000000004', invariantCulture));
+        row.set_Item('Float', System.Single::Parse('3.1415927', invariantCulture));
+        row.set_Item('Dec', System.Data.SqlTypes.SqlDecimal::Parse('9999999999999999.9999999999999999'));
+        row.set_Item('DecNet', 1.5);
+        row.set_Item('Date', new System.DateTime(1900, 1, 1));
+        row.set_Item('Guid', System.Guid::NewGuid());
+        row.set_Item('Bin', System.Convert::FromBase64String('AAH/'));
+        row.set_Item('Time span', new System.TimeSpan(1, 2, 3));
+        dataRows.Add(row);
+
+        row = dataTable.NewRow();
+        row.set_Item('Str', '');
+        row.set_Item('Int', -2147483647 - 1);
+        row.set_Item('Short', System.Convert::ToInt16(32767));
+        row.set_Item('Byte', System.Convert::ToByte(0));
+        row.set_Item('Long', -0x7fffffffffffffff - 1);
+        row.set_Item('Bool', false);
+        row.set_Item('Double', System.Double::Parse('3.141592653589793', invariantCulture));
+        row.set_Item('Float', System.Single::Parse('-1.5E-30', invariantCulture));
+        row.set_Item('Dec', System.Data.SqlTypes.SqlDecimal::Parse('-9999999999999999.9999999999999999'));
+        row.set_Item('DecNet', -2.25);
+        row.set_Item('Date', new System.DateTime(2026, 11, 29, 13, 45, 12));
+        row.set_Item('Guid', System.Guid::NewGuid());
+        row.set_Item('Bin', System.Convert::FromBase64String(''));
+        row.set_Item('Time span', new System.TimeSpan(0));
+        dataRows.Add(row);
+
+        row = dataTable.NewRow();
+        row.set_Item('Str', 'Юникод ✓ 😀 "quoted", comma');
+        row.set_Item('Int', 2147483647);
+        row.set_Item('Long', -1);
+        row.set_Item('Bool', true);
+        row.set_Item('Double', System.Double::Parse('-1E-300', invariantCulture));
+        row.set_Item('Dec', System.Data.SqlTypes.SqlDecimal::Parse('123.4567'));
+        row.set_Item('Date', new System.DateTime(9999, 12, 31, 23, 59, 59));
+        dataRows.Add(row);
+
+        row = dataTable.NewRow();
+        row.set_Item('Int', -1);
+        row.set_Item('Bool', false);
+        row.set_Item('Dec', System.Data.SqlTypes.SqlDecimal::Parse('-0.0000000000000001'));
+        row.set_Item('DecNet', 0);
+        row.set_Item('Date', new System.DateTime(2000, 2, 29, 0, 0, 1));
+        dataRows.Add(row);
+
+        row = dataTable.NewRow();
+        row.set_Item('Str', 'last');
+        row.set_Item('Bool', true);
+        row.set_Item('Dec', System.Data.SqlTypes.SqlDecimal::Parse('0'));
+        dataRows.Add(row);
+
+        return dataTable;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>objectType</Name>
+				<Source><![CDATA[
+    private static System.Type objectType(System.Object _value)
+    {
+        return _value.GetType();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>typeName</Name>
+				<Source><![CDATA[
+    private static str typeName(System.Object _value)
+    {
+        System.Type type;
+
+        if (CLRInterop::isNull(_value))
+        {
+            return 'null';
+        }
+        type = _value.GetType();
+
+        return type.FullName;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>roundTripQuery</Name>
+				<Source><![CDATA[
+    public static int roundTripQuery(str _sqlText, int _rowGroupSize = 0)
+    {
+        DEVIntegSqlDataTableHelper      sqlHelper = DEVIntegSqlDataTableHelper::construct();
+        DEVIntegParquetWriter           parquetWriter = DEVIntegParquetWriter::construct();
+        DEVIntegParquetReader           parquetReader = DEVIntegParquetReader::construct();
+        System.Diagnostics.Stopwatch    stopwatch = System.Diagnostics.Stopwatch::StartNew();
+        System.Data.DataTable           expected;
+        System.Data.DataTable           actual;
+        System.Data.DataTable           part;
+        System.Data.DataRowCollection   expectedRows;
+        System.IO.MemoryStream          fileStream;
+        int64                           readMs;
+        int64                           writeMs;
+        int                             r;
+
+        try
+        {
+            sqlHelper.openQuery(_sqlText);
+            expected = sqlHelper.readRows(0);
+        }
+        finally
+        {
+            sqlHelper.close();
+        }
+        readMs = stopwatch.ElapsedMilliseconds;
+
+        stopwatch.Restart();
+        expectedRows = expected.Rows;
+        if (_rowGroupSize)
+        {
+            part = expected.Clone();
+            for (r = 0; r < expectedRows.Count; r++)
+            {
+                part.ImportRow(expectedRows.get_Item(r));
+                if ((r + 1) mod _rowGroupSize == 0)
+                {
+                    parquetWriter.writeRowGroup(part);
+                    part = expected.Clone();
+                }
+            }
+            parquetWriter.writeRowGroup(part);
+            fileStream = parquetWriter.finish();
+        }
+        else
+        {
+            fileStream = parquetWriter.writeDataTable(expected);
+        }
+        writeMs = stopwatch.ElapsedMilliseconds;
+
+        stopwatch.Restart();
+        parquetReader.open(fileStream);
+        actual = parquetReader.readAll();
+
+        info(strFmt("%1: %2 rows, %3 bytes, %4 row groups. SQL read %5 ms, Parquet write %6 ms, Parquet read %7 ms",
+            _sqlText, expectedRows.Count, fileStream.Length, parquetReader.rowGroupCount(), readMs, writeMs, stopwatch.ElapsedMilliseconds));
+
+        return DEVIntegParquetTest::compareDataTables(expected, actual, _sqlText);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>compareDataTables</Name>
+				<Source><![CDATA[
+    public static int compareDataTables(System.Data.DataTable _expected, System.Data.DataTable _actual, str _caption)
+    {
+        System.Data.DataRowCollection       expectedRows = _expected.Rows;
+        System.Data.DataRowCollection       actualRows = _actual.Rows;
+        System.Data.DataColumnCollection    expectedColumns = _expected.Columns;
+        System.Data.DataColumnCollection    actualColumns = _actual.Columns;
+        System.Data.DataColumn              column;
+        System.Data.DataRow                 expectedRow;
+        System.Data.DataRow                 actualRow;
+        System.Object                       expectedValue;
+        System.Object                       actualValue;
+        System.Globalization.CultureInfo    invariantCulture = System.Globalization.CultureInfo::InvariantCulture;
+        int                                 mismatches;
+        int                                 r;
+        int                                 c;
+
+        if (expectedRows.Count != actualRows.Count || expectedColumns.Count != actualColumns.Count)
+        {
+            error(strFmt("%1: expected %2 rows %3 columns, actual %4 rows %5 columns",
+                _caption, expectedRows.Count, expectedColumns.Count, actualRows.Count, actualColumns.Count));
+            return -1;
+        }
+
+        for (c = 0; c < expectedColumns.Count; c++)
+        {
+            column = expectedColumns.get_Item(c);
+            if (column.ColumnName != DEVIntegParquetTest::columnName(actualColumns, c))
+            {
+                mismatches++;
+                warning(strFmt("%1: column %2 is %3, expected %4", _caption, c + 1, DEVIntegParquetTest::columnName(actualColumns, c), column.ColumnName));
+            }
+        }
+
+        for (r = 0; r < expectedRows.Count; r++)
+        {
+            expectedRow = expectedRows.get_Item(r);
+            actualRow = actualRows.get_Item(r);
+
+            for (c = 0; c < expectedColumns.Count; c++)
+            {
+                expectedValue = expectedRow.get_Item(c);
+                actualValue = actualRow.get_Item(c);
+
+                if (!DEVIntegParquetTest::valueEquals(expectedValue, actualValue, expectedRow.IsNull(c), actualRow.IsNull(c)))
+                {
+                    mismatches++;
+                    if (mismatches <= 20)
+                    {
+                        warning(strFmt("%1: row %2 column %3: expected %4 (%5), actual %6 (%7)", _caption, r + 1,
+                            DEVIntegParquetTest::columnName(expectedColumns, c),
+                            System.String::Format(invariantCulture, '{0}', expectedValue), DEVIntegParquetTest::typeName(expectedValue),
+                            System.String::Format(invariantCulture, '{0}', actualValue), DEVIntegParquetTest::typeName(actualValue)));
+                    }
+                }
+            }
+        }
+
+        if (mismatches)
+        {
+            error(strFmt("%1: %2 rows, %3 columns, %4 differences", _caption, expectedRows.Count, expectedColumns.Count, mismatches));
+        }
+        else
+        {
+            info(strFmt("%1: %2 rows, %3 columns, all values equal", _caption, expectedRows.Count, expectedColumns.Count));
+        }
+        return mismatches;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>columnName</Name>
+				<Source><![CDATA[
+    private static str columnName(System.Data.DataColumnCollection _columns, int _index)
+    {
+        System.Data.DataColumn column = _columns.get_Item(_index);
+
+        return column.ColumnName;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>valueEquals</Name>
+				<Source><![CDATA[
+    private static boolean valueEquals(System.Object _expected, System.Object _actual, boolean _isExpectedNull, boolean _isActualNull)
+    {
+        System.Globalization.CultureInfo    invariantCulture = System.Globalization.CultureInfo::InvariantCulture;
+        System.Data.SqlTypes.SqlDecimal     expectedDecimal;
+        System.Data.SqlTypes.SqlDecimal     actualDecimal;
+        System.Byte[]                       expectedBytes;
+        System.Byte[]                       actualBytes;
+        boolean                             isExpectedNull = _isExpectedNull;
+        boolean                             isActualNull = _isActualNull;
+        str                                 expectedType;
+
+        if (isExpectedNull || isActualNull)
+        {
+            return isExpectedNull && isActualNull;
+        }
+
+        expectedType = DEVIntegParquetTest::typeName(_expected);
+        switch (expectedType)
+        {
+            case 'System.Byte[]':
+                expectedBytes = _expected;
+                actualBytes = _actual;
+                return System.String::Equals(System.Convert::ToBase64String(expectedBytes), System.Convert::ToBase64String(actualBytes));
+
+            case 'System.Guid':
+                return System.String::Equals(strUpr(System.Convert::ToString(_expected)), strUpr(System.Convert::ToString(_actual)));
+
+            case 'System.Decimal', 'System.Data.SqlTypes.SqlDecimal':
+                if (expectedType == 'System.Decimal')
+                {
+                    expectedDecimal = new System.Data.SqlTypes.SqlDecimal(System.Convert::ToDecimal(_expected));
+                }
+                else
+                {
+                    expectedDecimal = _expected;
+                }
+                actualDecimal = _actual;
+                return expectedDecimal.CompareTo(actualDecimal) == 0;
+
+            case 'System.String', 'System.Int32', 'System.Int16', 'System.Byte', 'System.Int64',
+                 'System.Boolean', 'System.Double', 'System.Single', 'System.DateTime':
+                return _expected.Equals(_actual);
+        }
+
+        return System.String::Equals(System.Convert::ToString(_expected, invariantCulture), System.Convert::ToString(_actual, invariantCulture));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>describeStream</Name>
+				<Source><![CDATA[
+    public static void describeStream(System.IO.Stream _stream, int _rowsToShow = 5)
+    {
+        DEVIntegParquetReader               parquetReader = DEVIntegParquetReader::construct();
+        System.Diagnostics.Stopwatch        stopwatch = System.Diagnostics.Stopwatch::StartNew();
+        System.Data.DataTable               dataTable;
+        System.Data.DataRowCollection       dataRows;
+        System.Data.DataColumnCollection    columns;
+        System.Data.DataColumn              column;
+        System.Data.DataRow                 row;
+        System.Type                         columnType;
+        System.Globalization.CultureInfo    invariantCulture = System.Globalization.CultureInfo::InvariantCulture;
+        str                                 text;
+        int                                 r;
+        int                                 c;
+
+        parquetReader.open(_stream);
+        dataTable = parquetReader.readAll();
+        stopwatch.Stop();
+
+        dataRows = dataTable.Rows;
+        columns = dataTable.Columns;
+        info(strFmt("Created by '%1': %2 rows, %3 row groups, %4 columns, read in %5 ms",
+            parquetReader.createdBy(), dataRows.Count, parquetReader.rowGroupCount(), columns.Count, stopwatch.ElapsedMilliseconds));
+
+        text = '';
+        for (c = 0; c < columns.Count; c++)
+        {
+            column = columns.get_Item(c);
+            columnType = column.DataType;
+            text += (c ? ', ' : '') + column.ColumnName + ' ' + columnType.Name;
+        }
+        info(strFmt("Columns: %1", text));
+
+        for (r = 0; r < min(_rowsToShow, dataRows.Count); r++)
+        {
+            row = dataRows.get_Item(r);
+            text = '';
+            for (c = 0; c < columns.Count; c++)
+            {
+                text += (c ? ' | ' : '') + System.String::Format(invariantCulture, '{0}', row.get_Item(c));
+            }
+            info(strFmt("Row %1: %2", r + 1, text));
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>describeOutboundFile</Name>
+				<Source><![CDATA[
+    public static void describeOutboundFile(DEVIntegMessageTypeIdOutbound _messageTypeIdOutbound, Filename _fileName, int _rowsToShow = 5)
+    {
+        DEVIntegMessageTypeTableOutbound messageTypeTableOutbound = DEVIntegMessageTypeTableOutbound::find(_messageTypeIdOutbound);
+
+        DEVIntegParquetTest::describeStream(DEVIntegParquetSqlRestore::readOutboundFile(messageTypeTableOutbound, _fileName), _rowsToShow);
+    }
+
+]]></Source>
+			</Method>
+		</Methods>
+	</SourceCode>
+</AxClass>

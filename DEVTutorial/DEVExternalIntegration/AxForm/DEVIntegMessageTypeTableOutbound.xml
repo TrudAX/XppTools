@@ -446,7 +446,13 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
 					<DataField>ServiceBusQueueName</DataField>
 				</AxFormDataSourceField>
 				<AxFormDataSourceField>
+					<DataField>SQLCompletionFile</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
 					<DataField>SQLMaxRows</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>SQLRowsPerFile</DataField>
 				</AxFormDataSourceField>
 				<AxFormDataSourceField>
 					<DataField>SQLText</DataField>
@@ -979,6 +985,24 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
 										<FormControlExtension
 											i:nil="true" />
 										<DataField>SQLMaxRows</DataField>
+										<DataSource>DEVIntegMessageTypeTableOutbound</DataSource>
+									</AxFormControl>
+									<AxFormControl xmlns=""
+										i:type="AxFormIntegerControl">
+										<Name>SQLParameters_SQLRowsPerFile</Name>
+										<Type>Integer</Type>
+										<FormControlExtension
+											i:nil="true" />
+										<DataField>SQLRowsPerFile</DataField>
+										<DataSource>DEVIntegMessageTypeTableOutbound</DataSource>
+									</AxFormControl>
+									<AxFormControl xmlns=""
+										i:type="AxFormCheckBoxControl">
+										<Name>SQLParameters_SQLCompletionFile</Name>
+										<Type>CheckBox</Type>
+										<FormControlExtension
+											i:nil="true" />
+										<DataField>SQLCompletionFile</DataField>
 										<DataSource>DEVIntegMessageTypeTableOutbound</DataSource>
 									</AxFormControl>
 								</Controls>

@@ -1,0 +1,821 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AxClass xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+	<Name>DEVIntegParquetWriter</Name>
+	<SourceCode>
+		<Declaration><![CDATA[
+/// <summary>
+/// Writes System.Data.DataTable rows as an Apache Parquet file, without external libraries.
+/// </summary>
+/// <remarks>
+/// Each writeRowGroup call adds one row group, so a large query can be written in chunks with bounded memory;
+/// finish writes the file metadata and returns the file. writeDataTable does both for one DataTable.
+/// Columns are flat and OPTIONAL, one data page (v1) per column chunk, PLAIN encoding, definition levels as RLE,
+/// GZIP (default) or no compression.
+/// The Parquet type comes from DataColumn.DataType:
+///  String - STRING; Int32 - INT32; Int16, UInt16, Byte, SByte - INT32 with an INTEGER annotation; Int64, UInt32 - INT64;
+///  Boolean - BOOLEAN; Double - DOUBLE; Single - FLOAT; DateTime - TIMESTAMP in microseconds, UTC;
+///  Decimal and SqlDecimal - DECIMAL as FIXED_LEN_BYTE_ARRAY, precision and scale from the column extended properties
+///  Precision and Scale, by default 32,16 (X++ real); Guid - STRING; Byte[] - BYTE_ARRAY; any other type - STRING of its invariant text.
+/// Usage (the loop over a large query is in DEVIntegExportBulkSQL.exportDataParquet):
+///     DEVIntegParquetWriter parquetWriter = DEVIntegParquetWriter::construct();
+///     parquetWriter.writeRowGroup(dataTable);     // once per chunk of rows, for example per DEVIntegSqlDataTableHelper.readRows
+///     System.IO.MemoryStream fileStream = parquetWriter.finish();
+/// </remarks>
+public class DEVIntegParquetWriter
+{
+    System.IO.MemoryStream          fileStream;
+    DEVIntegParquetThriftWriter     thriftWriter;
+    boolean                         isCompressed;
+    boolean                         isSchemaDefined;
+    int                             columnCount;
+    int64                           totalRows;
+    container                       rowGroups;
+    int64                           epochTicks;
+
+    str         columnName[];
+    str         columnNetType[];
+    int         physicalType[];
+    int         logicalKind[];
+    int         valueKind[];
+    int         typeLength[];
+    int         precision[];
+    int         scale[];
+    boolean     isSqlDecimal[];
+
+    #define.TypeBoolean(0)
+    #define.TypeInt32(1)
+    #define.TypeInt64(2)
+    #define.TypeFloat(4)
+    #define.TypeDouble(5)
+    #define.TypeByteArray(6)
+    #define.TypeFixedLenByteArray(7)
+
+    #define.ConvertedUtf8(0)
+    #define.ConvertedDecimal(5)
+    #define.ConvertedTimestampMicros(10)
+    #define.ConvertedUInt8(11)
+    #define.ConvertedUInt16(12)
+    #define.ConvertedInt8(15)
+    #define.ConvertedInt16(16)
+
+    #define.RepetitionOptional(1)
+    #define.EncodingPlain(0)
+    #define.EncodingRle(3)
+    #define.CodecUncompressed(0)
+    #define.CodecGzip(2)
+    #define.PageData(0)
+
+    #define.LogicalNone(0)
+    #define.LogicalString(1)
+    #define.LogicalInt8(2)
+    #define.LogicalUInt8(3)
+    #define.LogicalInt16(4)
+    #define.LogicalUInt16(5)
+    #define.LogicalDecimal(6)
+    #define.LogicalTimestamp(7)
+
+    #define.ValueString(1)
+    #define.ValueInt32(2)
+    #define.ValueInt64(3)
+    #define.ValueBoolean(4)
+    #define.ValueDouble(5)
+    #define.ValueFloat(6)
+    #define.ValueDecimal(7)
+    #define.ValueDateTime(8)
+    #define.ValueGuid(9)
+    #define.ValueBinary(10)
+    #define.ValueText(11)
+}
+]]></Declaration>
+		<Methods>
+			<Method>
+				<Name>new</Name>
+				<Source><![CDATA[
+    protected void new()
+    {
+        System.DateTime epoch = new System.DateTime(1970, 1, 1, 0, 0, 0, System.DateTimeKind::Utc);
+
+        epochTicks = epoch.Ticks;
+        isCompressed = true;
+
+        fileStream = new System.IO.MemoryStream();
+        thriftWriter = DEVIntegParquetThriftWriter::construct(fileStream);
+        this.writeMagic();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>construct</Name>
+				<Source><![CDATA[
+    public static DEVIntegParquetWriter construct()
+    {
+        return new DEVIntegParquetWriter();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>parmIsCompressed</Name>
+				<Source><![CDATA[
+    public boolean parmIsCompressed(boolean _isCompressed = isCompressed)
+    {
+        isCompressed = _isCompressed;
+        return isCompressed;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>numberOfRows</Name>
+				<Source><![CDATA[
+    public int64 numberOfRows()
+    {
+        return totalRows;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeDataTable</Name>
+				<Source><![CDATA[
+    public System.IO.MemoryStream writeDataTable(System.Data.DataTable _dataTable)
+    {
+        this.writeRowGroup(_dataTable);
+
+        return this.finish();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeRowGroup</Name>
+				<Source><![CDATA[
+    public void writeRowGroup(System.Data.DataTable _dataTable)
+    {
+        System.Data.DataRowCollection   dataRows = _dataTable.Rows;
+        int                             numRows = dataRows.Count;
+        System.Data.DataRow[]           rows;
+        container                       chunks;
+        container                       chunk;
+        int64                           totalByteSize;
+        int                             c;
+
+        if (isSchemaDefined)
+        {
+            this.checkSchema(_dataTable);
+        }
+        else
+        {
+            this.defineSchema(_dataTable);
+        }
+
+        if (!numRows)
+        {
+            return;
+        }
+
+        rows = new System.Data.DataRow[numRows]();
+        dataRows.CopyTo(rows, 0);
+
+        for (c = 1; c <= columnCount; c++)
+        {
+            chunk = this.writeColumnChunk(rows, numRows, c);
+            chunks += [chunk];
+            totalByteSize += conPeek(chunk, 2);
+        }
+
+        rowGroups += [[numRows, totalByteSize, chunks]];
+        totalRows += numRows;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>finish</Name>
+				<Source><![CDATA[
+    public System.IO.MemoryStream finish()
+    {
+        System.IO.BinaryWriter  binaryWriter = new System.IO.BinaryWriter(fileStream);
+        int64                   footerStart = fileStream.Position;
+        container               rowGroup;
+        container               chunks;
+        int                     rowGroupIdx;
+        int                     c;
+
+        thriftWriter.writeStructBegin();
+        thriftWriter.writeI32Field(1, 1);
+
+        thriftWriter.writeListBeginStruct(2, columnCount + 1);
+        thriftWriter.writeStructBegin();
+        thriftWriter.writeStringField(4, 'schema');
+        thriftWriter.writeI32Field(5, columnCount);
+        thriftWriter.writeStructEnd();
+        for (c = 1; c <= columnCount; c++)
+        {
+            this.writeSchemaElement(c);
+        }
+
+        thriftWriter.writeI64Field(3, totalRows);
+
+        thriftWriter.writeListBeginStruct(4, conLen(rowGroups));
+        for (rowGroupIdx = 1; rowGroupIdx <= conLen(rowGroups); rowGroupIdx++)
+        {
+            rowGroup = conPeek(rowGroups, rowGroupIdx);
+            chunks = conPeek(rowGroup, 3);
+
+            thriftWriter.writeStructBegin();
+            thriftWriter.writeListBeginStruct(1, columnCount);
+            for (c = 1; c <= columnCount; c++)
+            {
+                this.writeColumnChunkMetaData(c, conPeek(rowGroup, 1), conPeek(chunks, c));
+            }
+            thriftWriter.writeI64Field(2, conPeek(rowGroup, 2));
+            thriftWriter.writeI64Field(3, conPeek(rowGroup, 1));
+            thriftWriter.writeStructEnd();
+        }
+
+        thriftWriter.writeStringField(6, 'DEVIntegParquetWriter version 1.0.0');
+        thriftWriter.writeStructEnd();
+
+        binaryWriter.Write(any2Int(fileStream.Position - footerStart));
+        binaryWriter.Flush();
+        this.writeMagic();
+
+        fileStream.Position = 0;
+
+        return fileStream;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeMagic</Name>
+				<Source><![CDATA[
+    private void writeMagic()
+    {
+        System.Byte[] magic = System.Text.Encoding::ASCII.GetBytes('PAR1');
+
+        fileStream.Write(magic, 0, magic.Length);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>defineSchema</Name>
+				<Source><![CDATA[
+    private void defineSchema(System.Data.DataTable _dataTable)
+    {
+        System.Data.DataColumnCollection    columns = _dataTable.Columns;
+        System.Data.DataColumn              column;
+        System.Type                         columnType;
+        int                                 c;
+
+        columnCount = columns.Count;
+
+        for (c = 1; c <= columnCount; c++)
+        {
+            column = columns.get_Item(c - 1);
+            columnType = column.DataType;
+
+            columnName[c] = column.ColumnName;
+            columnNetType[c] = columnType.FullName;
+
+            this.initColumnType(c, column);
+        }
+        isSchemaDefined = true;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>checkSchema</Name>
+				<Source><![CDATA[
+    private void checkSchema(System.Data.DataTable _dataTable)
+    {
+        System.Data.DataColumnCollection    columns = _dataTable.Columns;
+        System.Data.DataColumn              column;
+        System.Type                         columnType;
+        int                                 c;
+
+        if (columns.Count != columnCount)
+        {
+            throw error(strFmt("The row group has %1 columns, the file has %2", columns.Count, columnCount));
+        }
+
+        for (c = 1; c <= columnCount; c++)
+        {
+            column = columns.get_Item(c - 1);
+            columnType = column.DataType;
+
+            if (column.ColumnName != columnName[c] || columnType.FullName != columnNetType[c])
+            {
+                throw error(strFmt("Column %1 of the row group is %2 %3, the file has %4 %5",
+                    c, column.ColumnName, columnType.FullName, columnName[c], columnNetType[c]));
+            }
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>initColumnType</Name>
+				<Source><![CDATA[
+    private void initColumnType(int _column, System.Data.DataColumn _dataColumn)
+    {
+        logicalKind[_column] = #LogicalNone;
+        typeLength[_column] = 0;
+        precision[_column] = 0;
+        scale[_column] = 0;
+        isSqlDecimal[_column] = false;
+
+        switch (columnNetType[_column])
+        {
+            case 'System.String':
+                physicalType[_column] = #TypeByteArray;
+                logicalKind[_column] = #LogicalString;
+                valueKind[_column] = #ValueString;
+                break;
+
+            case 'System.Int32':
+                physicalType[_column] = #TypeInt32;
+                valueKind[_column] = #ValueInt32;
+                break;
+
+            case 'System.Int16':
+                physicalType[_column] = #TypeInt32;
+                logicalKind[_column] = #LogicalInt16;
+                valueKind[_column] = #ValueInt32;
+                break;
+
+            case 'System.UInt16':
+                physicalType[_column] = #TypeInt32;
+                logicalKind[_column] = #LogicalUInt16;
+                valueKind[_column] = #ValueInt32;
+                break;
+
+            case 'System.Byte':
+                physicalType[_column] = #TypeInt32;
+                logicalKind[_column] = #LogicalUInt8;
+                valueKind[_column] = #ValueInt32;
+                break;
+
+            case 'System.SByte':
+                physicalType[_column] = #TypeInt32;
+                logicalKind[_column] = #LogicalInt8;
+                valueKind[_column] = #ValueInt32;
+                break;
+
+            case 'System.Int64', 'System.UInt32':
+                physicalType[_column] = #TypeInt64;
+                valueKind[_column] = #ValueInt64;
+                break;
+
+            case 'System.Boolean':
+                physicalType[_column] = #TypeBoolean;
+                valueKind[_column] = #ValueBoolean;
+                break;
+
+            case 'System.Double':
+                physicalType[_column] = #TypeDouble;
+                valueKind[_column] = #ValueDouble;
+                break;
+
+            case 'System.Single':
+                physicalType[_column] = #TypeFloat;
+                valueKind[_column] = #ValueFloat;
+                break;
+
+            case 'System.Decimal', 'System.Data.SqlTypes.SqlDecimal':
+                physicalType[_column] = #TypeFixedLenByteArray;
+                logicalKind[_column] = #LogicalDecimal;
+                valueKind[_column] = #ValueDecimal;
+                isSqlDecimal[_column] = (columnNetType[_column] == 'System.Data.SqlTypes.SqlDecimal');
+                precision[_column] = this.extendedPropertyInt(_dataColumn, 'Precision', 32);
+                scale[_column] = this.extendedPropertyInt(_dataColumn, 'Scale', 16);
+                typeLength[_column] = this.decimalTypeLength(precision[_column]);
+                break;
+
+            case 'System.DateTime':
+                physicalType[_column] = #TypeInt64;
+                logicalKind[_column] = #LogicalTimestamp;
+                valueKind[_column] = #ValueDateTime;
+                break;
+
+            case 'System.Guid':
+                physicalType[_column] = #TypeByteArray;
+                logicalKind[_column] = #LogicalString;
+                valueKind[_column] = #ValueGuid;
+                break;
+
+            case 'System.Byte[]':
+                physicalType[_column] = #TypeByteArray;
+                valueKind[_column] = #ValueBinary;
+                break;
+
+            default:
+                physicalType[_column] = #TypeByteArray;
+                logicalKind[_column] = #LogicalString;
+                valueKind[_column] = #ValueText;
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>extendedPropertyInt</Name>
+				<Source><![CDATA[
+    private int extendedPropertyInt(System.Data.DataColumn _dataColumn, str _name, int _defaultValue)
+    {
+        System.Data.PropertyCollection   properties = _dataColumn.ExtendedProperties;
+        int                                     res = _defaultValue;
+
+        if (properties.ContainsKey(_name))
+        {
+            res = System.Convert::ToInt32(properties.get_Item(_name));
+        }
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>decimalTypeLength</Name>
+				<Source><![CDATA[
+    private int decimalTypeLength(int _precision)
+    {
+        container   maxDigits = [2, 4, 6, 9, 11, 14, 16, 18, 21, 23, 26, 28, 31, 33, 35, 38];
+        int         res;
+
+        for (res = 1; res <= conLen(maxDigits); res++)
+        {
+            if (conPeek(maxDigits, res) >= _precision)
+            {
+                return res;
+            }
+        }
+        throw error(strFmt("Decimal precision %1 is above 38", _precision));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeColumnChunk</Name>
+				<Source><![CDATA[
+    private container writeColumnChunk(System.Data.DataRow[] _rows, int _numRows, int _column)
+    {
+        System.IO.MemoryStream              levelsStream = new System.IO.MemoryStream();
+        DEVIntegParquetThriftWriter         levelsWriter = DEVIntegParquetThriftWriter::construct(levelsStream);
+        System.IO.MemoryStream              valuesStream = new System.IO.MemoryStream();
+        System.IO.BinaryWriter              values = new System.IO.BinaryWriter(valuesStream);
+        System.IO.MemoryStream              compressedStream;
+        System.IO.Compression.GZipStream    gzipStream;
+        System.Text.Encoding                utf8 = System.Text.Encoding::UTF8;
+        System.Globalization.CultureInfo    invariantCulture = System.Globalization.CultureInfo::InvariantCulture;
+        System.Data.DataRow                 row;
+        System.Object                       value;
+        System.Byte[]                       bytes;
+        System.Byte[]                       lengthBytes;
+        System.DateTime                     dateTimeValue;
+        System.String                       textValue;
+        int                                 colIndex = _column - 1;
+        int                                 kind = valueKind[_column];
+        int                                 r;
+        int                                 level;
+        int                                 runLevel = -1;
+        int                                 runLength;
+        int                                 boolByte;
+        int                                 boolBits;
+        int                                 uncompressedSize;
+        int                                 compressedSize;
+        int64                               pageOffset;
+        int64                               headerSize;
+        int64                               micros;
+
+        for (r = 0; r < _numRows; r++)
+        {
+            row = _rows.GetValue(r);
+            level = row.IsNull(colIndex) ? 0 : 1;
+
+            if (level != runLevel)
+            {
+                if (runLength)
+                {
+                    levelsWriter.writeVarint(runLength * 2);
+                    levelsStream.WriteByte(System.Convert::ToByte(runLevel));
+                }
+                runLevel = level;
+                runLength = 0;
+            }
+            runLength++;
+
+            if (!level)
+            {
+                continue;
+            }
+            value = row.get_Item(colIndex);
+
+            switch (kind)
+            {
+                case #ValueString:
+                    bytes = utf8.GetBytes(System.Convert::ToString(value));
+                    values.Write(bytes.Length);
+                    values.Write(bytes);
+                    break;
+
+                case #ValueInt32:
+                    values.Write(System.Convert::ToInt32(value));
+                    break;
+
+                case #ValueInt64:
+                    values.Write(System.Convert::ToInt64(value));
+                    break;
+
+                case #ValueBoolean:
+                    if (System.Convert::ToBoolean(value))
+                    {
+                        boolByte = boolByte | (1 << boolBits);
+                    }
+                    boolBits++;
+                    if (boolBits == 8)
+                    {
+                        valuesStream.WriteByte(System.Convert::ToByte(boolByte));
+                        boolByte = 0;
+                        boolBits = 0;
+                    }
+                    break;
+
+                case #ValueDouble:
+                    values.Write(System.Convert::ToDouble(value));
+                    break;
+
+                case #ValueFloat:
+                    values.Write(System.Convert::ToSingle(value));
+                    break;
+
+                case #ValueDecimal:
+                    this.writeDecimal(valuesStream, value, _column);
+                    break;
+
+                case #ValueDateTime:
+                    dateTimeValue = System.Convert::ToDateTime(value);
+                    micros = dateTimeValue.Ticks;
+                    micros = (micros - epochTicks) div 10;
+                    values.Write(micros);
+                    break;
+
+                case #ValueGuid:
+                    textValue = System.Convert::ToString(value);
+                    bytes = utf8.GetBytes(textValue.ToUpperInvariant());
+                    values.Write(bytes.Length);
+                    values.Write(bytes);
+                    break;
+
+                case #ValueBinary:
+                    bytes = value;
+                    values.Write(bytes.Length);
+                    values.Write(bytes);
+                    break;
+
+                default:
+                    bytes = utf8.GetBytes(System.Convert::ToString(value, invariantCulture));
+                    values.Write(bytes.Length);
+                    values.Write(bytes);
+            }
+        }
+
+        if (runLength)
+        {
+            levelsWriter.writeVarint(runLength * 2);
+            levelsStream.WriteByte(System.Convert::ToByte(runLevel));
+        }
+        if (boolBits)
+        {
+            valuesStream.WriteByte(System.Convert::ToByte(boolByte));
+        }
+        values.Flush();
+
+        // The page is the length of the levels, the levels and the values; streamed as it is or through GZIP, without a page buffer
+        uncompressedSize = any2Int(4 + levelsStream.Length + valuesStream.Length);
+        lengthBytes = System.BitConverter::GetBytes(System.Convert::ToInt32(levelsStream.Length));
+
+        if (isCompressed)
+        {
+            compressedStream = new System.IO.MemoryStream();
+            gzipStream = new System.IO.Compression.GZipStream(compressedStream, System.IO.Compression.CompressionMode::Compress, true);
+            gzipStream.Write(lengthBytes, 0, 4);
+            levelsStream.WriteTo(gzipStream);
+            valuesStream.WriteTo(gzipStream);
+            gzipStream.Close();
+            compressedSize = any2Int(compressedStream.Length);
+        }
+        else
+        {
+            compressedSize = uncompressedSize;
+        }
+
+        pageOffset = fileStream.Position;
+
+        thriftWriter.writeStructBegin();
+        thriftWriter.writeI32Field(1, #PageData);
+        thriftWriter.writeI32Field(2, uncompressedSize);
+        thriftWriter.writeI32Field(3, compressedSize);
+        thriftWriter.writeStructFieldBegin(5);
+        thriftWriter.writeI32Field(1, _numRows);
+        thriftWriter.writeI32Field(2, #EncodingPlain);
+        thriftWriter.writeI32Field(3, #EncodingRle);
+        thriftWriter.writeI32Field(4, #EncodingRle);
+        thriftWriter.writeStructEnd();
+        thriftWriter.writeStructEnd();
+
+        headerSize = fileStream.Position - pageOffset;
+        if (isCompressed)
+        {
+            compressedStream.WriteTo(fileStream);
+        }
+        else
+        {
+            fileStream.Write(lengthBytes, 0, 4);
+            levelsStream.WriteTo(fileStream);
+            valuesStream.WriteTo(fileStream);
+        }
+
+        return [pageOffset, headerSize + uncompressedSize, headerSize + compressedSize];
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeDecimal</Name>
+				<Source><![CDATA[
+    private void writeDecimal(System.IO.Stream _stream, System.Object _value, int _column)
+    {
+        System.Data.SqlTypes.SqlDecimal sqlDecimal;
+        System.Int32[]                  words;
+        int                             b[16];
+        int                             length = typeLength[_column];
+        int                             wordValue;
+        int                             carry;
+        int                             v;
+        int                             k;
+        int                             j;
+
+        if (isSqlDecimal[_column])
+        {
+            sqlDecimal = _value;
+        }
+        else
+        {
+            sqlDecimal = new System.Data.SqlTypes.SqlDecimal(System.Convert::ToDecimal(_value));
+        }
+        sqlDecimal = System.Data.SqlTypes.SqlDecimal::ConvertToPrecScale(sqlDecimal, precision[_column], scale[_column]);
+
+        words = sqlDecimal.Data;
+        for (k = 0; k < 4; k++)
+        {
+            wordValue = System.Convert::ToInt32(words.GetValue(k));
+            for (j = 0; j < 4; j++)
+            {
+                b[k * 4 + j + 1] = (wordValue >> (8 * j)) & 255;
+            }
+        }
+
+        if (!sqlDecimal.IsPositive)
+        {
+            carry = 1;
+            for (k = 1; k <= 16; k++)
+            {
+                v = 255 - b[k] + carry;
+                b[k] = v & 255;
+                carry = v >> 8;
+            }
+        }
+
+        for (k = length; k >= 1; k--)
+        {
+            _stream.WriteByte(System.Convert::ToByte(b[k]));
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeSchemaElement</Name>
+				<Source><![CDATA[
+    private void writeSchemaElement(int _column)
+    {
+        int     converted;
+        int     bitWidth;
+        boolean isSigned;
+
+        thriftWriter.writeStructBegin();
+        thriftWriter.writeI32Field(1, physicalType[_column]);
+        if (physicalType[_column] == #TypeFixedLenByteArray)
+        {
+            thriftWriter.writeI32Field(2, typeLength[_column]);
+        }
+        thriftWriter.writeI32Field(3, #RepetitionOptional);
+        thriftWriter.writeStringField(4, columnName[_column]);
+
+        switch (logicalKind[_column])
+        {
+            case #LogicalString:
+                thriftWriter.writeI32Field(6, #ConvertedUtf8);
+                thriftWriter.writeStructFieldBegin(10);
+                thriftWriter.writeEmptyStructField(1);
+                thriftWriter.writeStructEnd();
+                break;
+
+            case #LogicalInt8, #LogicalUInt8, #LogicalInt16, #LogicalUInt16:
+                switch (logicalKind[_column])
+                {
+                    case #LogicalInt8:
+                        converted = #ConvertedInt8;
+                        bitWidth = 8;
+                        isSigned = true;
+                        break;
+                    case #LogicalUInt8:
+                        converted = #ConvertedUInt8;
+                        bitWidth = 8;
+                        isSigned = false;
+                        break;
+                    case #LogicalInt16:
+                        converted = #ConvertedInt16;
+                        bitWidth = 16;
+                        isSigned = true;
+                        break;
+                    default:
+                        converted = #ConvertedUInt16;
+                        bitWidth = 16;
+                        isSigned = false;
+                }
+                thriftWriter.writeI32Field(6, converted);
+                thriftWriter.writeStructFieldBegin(10);
+                thriftWriter.writeStructFieldBegin(10);
+                thriftWriter.writeByteField(1, bitWidth);
+                thriftWriter.writeBoolField(2, isSigned);
+                thriftWriter.writeStructEnd();
+                thriftWriter.writeStructEnd();
+                break;
+
+            case #LogicalDecimal:
+                thriftWriter.writeI32Field(6, #ConvertedDecimal);
+                thriftWriter.writeI32Field(7, scale[_column]);
+                thriftWriter.writeI32Field(8, precision[_column]);
+                thriftWriter.writeStructFieldBegin(10);
+                thriftWriter.writeStructFieldBegin(5);
+                thriftWriter.writeI32Field(1, scale[_column]);
+                thriftWriter.writeI32Field(2, precision[_column]);
+                thriftWriter.writeStructEnd();
+                thriftWriter.writeStructEnd();
+                break;
+
+            case #LogicalTimestamp:
+                thriftWriter.writeI32Field(6, #ConvertedTimestampMicros);
+                thriftWriter.writeStructFieldBegin(10);
+                thriftWriter.writeStructFieldBegin(8);
+                thriftWriter.writeBoolField(1, true);
+                thriftWriter.writeStructFieldBegin(2);
+                thriftWriter.writeEmptyStructField(2);
+                thriftWriter.writeStructEnd();
+                thriftWriter.writeStructEnd();
+                thriftWriter.writeStructEnd();
+                break;
+        }
+        thriftWriter.writeStructEnd();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeColumnChunkMetaData</Name>
+				<Source><![CDATA[
+    private void writeColumnChunkMetaData(int _column, int64 _numRows, container _chunk)
+    {
+        int64 pageOffset = conPeek(_chunk, 1);
+
+        thriftWriter.writeStructBegin();
+        thriftWriter.writeI64Field(2, pageOffset);
+
+        thriftWriter.writeStructFieldBegin(3);
+        thriftWriter.writeI32Field(1, physicalType[_column]);
+        thriftWriter.writeListBeginI32(2, 2);
+        thriftWriter.writeI32Value(#EncodingPlain);
+        thriftWriter.writeI32Value(#EncodingRle);
+        thriftWriter.writeListBeginString(3, 1);
+        thriftWriter.writeStringValue(columnName[_column]);
+        thriftWriter.writeI32Field(4, isCompressed ? #CodecGzip : #CodecUncompressed);
+        thriftWriter.writeI64Field(5, _numRows);
+        thriftWriter.writeI64Field(6, conPeek(_chunk, 2));
+        thriftWriter.writeI64Field(7, conPeek(_chunk, 3));
+        thriftWriter.writeI64Field(9, pageOffset);
+        thriftWriter.writeStructEnd();
+
+        thriftWriter.writeStructEnd();
+    }
+
+]]></Source>
+			</Method>
+		</Methods>
+	</SourceCode>
+</AxClass>

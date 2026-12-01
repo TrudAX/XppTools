@@ -1,0 +1,296 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AxClass xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+	<Name>DEVIntegParquetThriftWriter</Name>
+	<SourceCode>
+		<Declaration><![CDATA[
+/// <summary>
+/// Writes the Thrift compact protocol, the encoding of the Parquet page headers and file metadata.
+/// Only the parts Parquet uses: structs, i8/i32/i64, bool and string fields, lists of i32, string and struct.
+/// </summary>
+/// <remarks>
+/// Usage:
+///     DEVIntegParquetThriftWriter thriftWriter = DEVIntegParquetThriftWriter::construct(stream);
+///     thriftWriter.writeStructBegin();
+///     thriftWriter.writeI32Field(1, 1);               // field id from the Parquet Thrift definition, value
+///     thriftWriter.writeStringField(4, 'schema');
+///     thriftWriter.writeStructEnd();
+/// </remarks>
+public class DEVIntegParquetThriftWriter
+{
+    System.IO.Stream    stream;
+    int                 lastFieldId;
+    container           fieldIdStack;
+
+    #define.CompactStop(0)
+    #define.CompactTrue(1)
+    #define.CompactFalse(2)
+    #define.CompactByte(3)
+    #define.CompactI32(5)
+    #define.CompactI64(6)
+    #define.CompactBinary(8)
+    #define.CompactList(9)
+    #define.CompactStruct(12)
+}
+]]></Declaration>
+		<Methods>
+			<Method>
+				<Name>construct</Name>
+				<Source><![CDATA[
+    public static DEVIntegParquetThriftWriter construct(System.IO.Stream _stream)
+    {
+        DEVIntegParquetThriftWriter res = new DEVIntegParquetThriftWriter();
+        res.parmStream(_stream);
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>parmStream</Name>
+				<Source><![CDATA[
+    public System.IO.Stream parmStream(System.IO.Stream _stream = stream)
+    {
+        stream = _stream;
+        return stream;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeByte</Name>
+				<Source><![CDATA[
+    private void writeByte(int64 _value)
+    {
+        stream.WriteByte(System.Convert::ToByte(_value));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeVarint</Name>
+				<Source><![CDATA[
+    public void writeVarint(int64 _value)
+    {
+        int64 value = _value;
+
+        if (value < 0)
+        {
+            throw error(strFmt("Negative varint %1", value));
+        }
+        while (value >= 128)
+        {
+            this.writeByte((value mod 128) + 128);
+            value = value div 128;
+        }
+        this.writeByte(value);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>zigzag</Name>
+				<Source><![CDATA[
+    private int64 zigzag(int64 _value)
+    {
+        return _value >= 0 ? _value * 2 : -_value * 2 - 1;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeFieldBegin</Name>
+				<Source><![CDATA[
+    private void writeFieldBegin(int _fieldId, int _type)
+    {
+        int delta = _fieldId - lastFieldId;
+
+        if (delta > 0 && delta <= 15)
+        {
+            this.writeByte(delta * 16 + _type);
+        }
+        else
+        {
+            this.writeByte(_type);
+            this.writeVarint(this.zigzag(_fieldId));
+        }
+        lastFieldId = _fieldId;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeStructBegin</Name>
+				<Source><![CDATA[
+    public void writeStructBegin()
+    {
+        fieldIdStack = [lastFieldId] + fieldIdStack;
+        lastFieldId = 0;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeStructEnd</Name>
+				<Source><![CDATA[
+    public void writeStructEnd()
+    {
+        this.writeByte(#CompactStop);
+
+        lastFieldId = conPeek(fieldIdStack, 1);
+        fieldIdStack = conDel(fieldIdStack, 1, 1);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeStructFieldBegin</Name>
+				<Source><![CDATA[
+    public void writeStructFieldBegin(int _fieldId)
+    {
+        this.writeFieldBegin(_fieldId, #CompactStruct);
+        this.writeStructBegin();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeEmptyStructField</Name>
+				<Source><![CDATA[
+    public void writeEmptyStructField(int _fieldId)
+    {
+        this.writeStructFieldBegin(_fieldId);
+        this.writeStructEnd();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeBoolField</Name>
+				<Source><![CDATA[
+    public void writeBoolField(int _fieldId, boolean _value)
+    {
+        this.writeFieldBegin(_fieldId, _value ? #CompactTrue : #CompactFalse);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeByteField</Name>
+				<Source><![CDATA[
+    public void writeByteField(int _fieldId, int _value)
+    {
+        this.writeFieldBegin(_fieldId, #CompactByte);
+        this.writeByte(_value);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeI32Field</Name>
+				<Source><![CDATA[
+    public void writeI32Field(int _fieldId, int _value)
+    {
+        this.writeFieldBegin(_fieldId, #CompactI32);
+        this.writeVarint(this.zigzag(_value));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeI64Field</Name>
+				<Source><![CDATA[
+    public void writeI64Field(int _fieldId, int64 _value)
+    {
+        this.writeFieldBegin(_fieldId, #CompactI64);
+        this.writeVarint(this.zigzag(_value));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeStringField</Name>
+				<Source><![CDATA[
+    public void writeStringField(int _fieldId, str _value)
+    {
+        this.writeFieldBegin(_fieldId, #CompactBinary);
+        this.writeStringValue(_value);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeI32Value</Name>
+				<Source><![CDATA[
+    public void writeI32Value(int _value)
+    {
+        this.writeVarint(this.zigzag(_value));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeStringValue</Name>
+				<Source><![CDATA[
+    public void writeStringValue(str _value)
+    {
+        System.Byte[] bytes = System.Text.Encoding::UTF8.GetBytes(_value);
+
+        this.writeVarint(bytes.Length);
+        stream.Write(bytes, 0, bytes.Length);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeListBegin</Name>
+				<Source><![CDATA[
+    private void writeListBegin(int _fieldId, int _elementType, int _count)
+    {
+        this.writeFieldBegin(_fieldId, #CompactList);
+
+        if (_count <= 14)
+        {
+            this.writeByte(_count * 16 + _elementType);
+        }
+        else
+        {
+            this.writeByte(240 + _elementType);
+            this.writeVarint(_count);
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeListBeginI32</Name>
+				<Source><![CDATA[
+    public void writeListBeginI32(int _fieldId, int _count)
+    {
+        this.writeListBegin(_fieldId, #CompactI32, _count);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeListBeginString</Name>
+				<Source><![CDATA[
+    public void writeListBeginString(int _fieldId, int _count)
+    {
+        this.writeListBegin(_fieldId, #CompactBinary, _count);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>writeListBeginStruct</Name>
+				<Source><![CDATA[
+    public void writeListBeginStruct(int _fieldId, int _count)
+    {
+        this.writeListBegin(_fieldId, #CompactStruct, _count);
+    }
+
+]]></Source>
+			</Method>
+		</Methods>
+	</SourceCode>
+</AxClass>

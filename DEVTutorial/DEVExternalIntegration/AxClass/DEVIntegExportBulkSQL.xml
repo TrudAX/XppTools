@@ -3,15 +3,41 @@
 	<Name>DEVIntegExportBulkSQL</Name>
 	<SourceCode>
 		<Declaration><![CDATA[
+/// <summary>
+/// Exports the result of a SQL query to CSV or, when the file name ends with .parquet, to Parquet.
+/// </summary>
+/// <remarks>
+/// Known limit of the CSV export (found 2026-11-30, not fixed): a text value longer than 999 characters is cut to 999 characters
+/// and binary data (a container) longer than 499 bytes is cut to 499 bytes, without a warning.
+/// The reason is X++ ResultSet.getString in exportDataCSV: it returns at most 999 characters, for any column type.
+/// The Parquet export is not affected: it reads through DEVIntegSqlDataTableHelper (SqlDataReader) and writes full values.
+/// Option to fix: read the CSV rows through DEVIntegSqlDataTableHelper too and format each value in .NET to the text the file has now
+/// (numeric with all scale digits and no leading zero, datetime as yyyy-MM-dd HH:mm:ss.fff, date as yyyy-MM-dd, bit as 1 or 0,
+/// GUID in upper case, binary as upper case hex without 0x). That needs a byte compare with files of the current code;
+/// float columns may differ in the last digits.
+/// Completion file: when it is set on the message type, the export ends with one more file, [file name]_done.json (UTF-8),
+/// with the message type, the start time, the format, whether Max rows cut the result, and the name, rows and bytes of every file sent.
+/// It is written only after all files were sent: a reader that finds it knows the set of files is complete, a failed export leaves none.
+/// </remarks>
 public class DEVIntegExportBulkSQL extends DEVIntegExportBulkBase
 {
     int                     curCellPosition;
-    str                     resRow;
 
-    TextBuffer              textBuffer;
+    System.Text.StringBuilder   csvText;
     str                     reportDelimeter;
+    System.Char[]           quoteChars;
     int                     currentRow;
 
+    int                             filesSent;
+    int64                           bytesSent;
+    int64                           rowsSent;
+    container                       sentFiles;
+    Filename                        firstFileName;
+    Filename                        lastFileName;
+    System.Diagnostics.Stopwatch    sendTime;
+
+    #define.ParquetRowGroupSize(100000)
+    #define.CSVBufferRows(1000)
 }
 ]]></Declaration>
 		<Methods>
@@ -20,15 +46,422 @@ public class DEVIntegExportBulkSQL extends DEVIntegExportBulkBase
 				<Source><![CDATA[
     public void exportData()
     {
-        this.initCSVStream();
+        filesSent = 0;
+        bytesSent = 0;
+        rowsSent  = 0;
+        sentFiles = conNull();
+        sendTime  = new System.Diagnostics.Stopwatch();
+
+        try
+        {
+            if (this.isParquetFile())
+            {
+                this.exportDataParquet();
+            }
+            else
+            {
+                this.exportDataCSV();
+            }
+
+            if (messageTypeTableOutbound.SQLCompletionFile)
+            {
+                this.sendCompletionFile();
+            }
+        }
+        catch (Exception::CLRError)
+        {
+            // a .NET exception adds nothing to the infolog: without its text the export log shows Error and no reason
+            throw error(DEVIntegSqlDataTableHelper::lastClrErrorMessage());
+        }
+
+        if (filesSent > 1)
+        {
+            documentDescription = strFmt("%1 - %2 (%3 files)", firstFileName, lastFileName, filesSent);
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>isParquetFile</Name>
+				<Source><![CDATA[
+    public boolean isParquetFile()
+    {
+        str fileName = messageTypeTableOutbound.FileName;
+        str extension = '.parquet';
+
+        return strLen(fileName) > strLen(extension)
+            && subStr(fileName, strLen(fileName) - strLen(extension) + 1, strLen(extension)) == extension;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>exportFileName</Name>
+				<Source><![CDATA[
+    public Filename exportFileName(int _filePart)
+    {
+        Filename    res = messageTypeTableOutbound.getFileName(exportStartDateTime);
+        str         partText;
+        int         extensionPos;
+
+        if (messageTypeTableOutbound.SQLRowsPerFile)
+        {
+            partText = int2Str(_filePart);
+            if (strLen(partText) < 4)
+            {
+                partText = strRFix(partText, 4, '0');
+            }
+
+            extensionPos = strFind(res, '.', strLen(res), -strLen(res));
+            if (extensionPos > 1)
+            {
+                res = strFmt('%1_%2%3', subStr(res, 1, extensionPos - 1), partText, subStr(res, extensionPos, strLen(res)));
+            }
+            else
+            {
+                res = strFmt('%1_%2', res, partText);
+            }
+        }
+
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>sendExportFile</Name>
+				<Source><![CDATA[
+    public void sendExportFile(System.IO.MemoryStream _fileStream, int64 _rowCount)
+    {
+        Filename    fileName = this.exportFileName(filesSent + 1);
+        int64       fileBytes = _fileStream.Length;
+
+        sendTime.Start();
+        this.sendStreamToStorage(_fileStream, fileName);
+        sendTime.Stop();
+
+        filesSent++;
+        bytesSent += fileBytes;
+        rowsSent += _rowCount;
+        sentFiles += [[fileName, _rowCount, fileBytes]];
+        if (filesSent == 1)
+        {
+            firstFileName = fileName;
+        }
+        lastFileName = fileName;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>completionFileName</Name>
+				<Source><![CDATA[
+    public Filename completionFileName()
+    {
+        Filename    res = messageTypeTableOutbound.getFileName(exportStartDateTime);
+        int         extensionPos = strFind(res, '.', strLen(res), -strLen(res));
+
+        if (extensionPos > 1)
+        {
+            res = subStr(res, 1, extensionPos - 1);
+        }
+
+        return res + '_done.json';
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>jsonText</Name>
+				<Source><![CDATA[
+    private str jsonText(str _value)
+    {
+        System.String   value = _value;
+        str             res;
+
+        value = value.Replace('\\', '\\\\');
+        value = value.Replace('"', '\\"');
+        res = value;
+
+        return '"' + res + '"';
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>sendCompletionFile</Name>
+				<Source><![CDATA[
+    private void sendCompletionFile()
+    {
+        System.Text.StringBuilder   json = new System.Text.StringBuilder();
+        System.Text.UTF8Encoding    utf8 = new System.Text.UTF8Encoding(false);
+        System.Byte[]               jsonBytes;
+        System.IO.MemoryStream      jsonStream;
+        NotesLine                   dataDescription = documentDescription;
+        boolean                     isRowLimitReached = isExportStatusOverrided && exportBulkStatus == DEVIntegExportBulkStatus::Warning;
+        container                   sentFile;
+        Filename                    fileName;
+        int64                       fileRows;
+        int64                       fileBytes;
+        int                         i;
+
+        json.Append('{\n');
+        json.Append('  "messageType": ' + this.jsonText(messageTypeTableOutbound.MessageTypeIdOutbound) + ',\n');
+        json.Append('  "exportStartedUtc": "' + DateTimeUtil::toStr(exportStartDateTime) + 'Z",\n');
+        json.Append('  "format": "' + (this.isParquetFile() ? 'parquet' : 'csv') + '",\n');
+        json.Append('  "rowLimitReached": ' + (isRowLimitReached ? 'true' : 'false') + ',\n');
+        json.Append('  "fileCount": ' + int2Str(conLen(sentFiles)) + ',\n');
+        json.Append('  "rows": ' + int642Str(rowsSent) + ',\n');
+        json.Append('  "bytes": ' + int642Str(bytesSent) + ',\n');
+        json.Append('  "files": [\n');
+        for (i = 1; i <= conLen(sentFiles); i++)
+        {
+            sentFile = conPeek(sentFiles, i);
+            [fileName, fileRows, fileBytes] = sentFile;
+
+            json.Append('    {"name": ' + this.jsonText(fileName) + ', "rows": ' + int642Str(fileRows) + ', "bytes": ' + int642Str(fileBytes) + '}');
+            json.Append(i < conLen(sentFiles) ? ',\n' : '\n');
+        }
+        json.Append('  ]\n');
+        json.Append('}\n');
+
+        jsonBytes = utf8.GetBytes(json.ToString());
+        jsonStream = new System.IO.MemoryStream(jsonBytes);
+
+        sendTime.Start();
+        this.sendStreamToStorage(jsonStream, this.completionFileName());
+        sendTime.Stop();
+
+        // sendStreamToStorage puts the name of the file it sent into the log description: the data file stays there
+        documentDescription = dataDescription;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>exportDataParquet</Name>
+				<Source><![CDATA[
+    public void exportDataParquet()
+    {
+        DEVIntegSqlDataTableHelper      sqlHelper = DEVIntegSqlDataTableHelper::construct();
+        DEVIntegParquetWriter           parquetWriter = DEVIntegParquetWriter::construct();
+        System.Diagnostics.Stopwatch    readTime = new System.Diagnostics.Stopwatch();
+        System.Diagnostics.Stopwatch    writeTime = new System.Diagnostics.Stopwatch();
+        System.Data.DataTable           dataTable;
+        System.Data.DataRowCollection   dataRows;
+        System.IO.MemoryStream          fileStream;
+        int                             maxRows = messageTypeTableOutbound.SQLMaxRows;
+        int                             rowsPerFile = messageTypeTableOutbound.SQLRowsPerFile;
+        int64                           rowCount;
+        int64                           rowsInFile;
+        int                             chunkSize;
+
+        try
+        {
+            readTime.Start();
+            sqlHelper.openQuery(messageTypeTableOutbound.SQLText);
+            readTime.Stop();
+
+            while (!sqlHelper.isEndOfData() && (!maxRows || rowCount < maxRows))
+            {
+                chunkSize = #ParquetRowGroupSize;
+                if (maxRows)
+                {
+                    chunkSize = min(chunkSize, maxRows - any2Int(rowCount));
+                }
+                if (rowsPerFile)
+                {
+                    chunkSize = min(chunkSize, rowsPerFile - any2Int(rowsInFile));
+                }
+
+                readTime.Start();
+                dataTable = sqlHelper.readRows(chunkSize);
+                readTime.Stop();
+
+                writeTime.Start();
+                parquetWriter.writeRowGroup(dataTable);
+                writeTime.Stop();
+
+                dataRows = dataTable.Rows;
+                rowCount += dataRows.Count;
+                rowsInFile += dataRows.Count;
+                dataTable = null;
+
+                if (rowsPerFile && rowsInFile >= rowsPerFile)
+                {
+                    writeTime.Start();
+                    fileStream = parquetWriter.finish();
+                    writeTime.Stop();
+
+                    this.sendExportFile(fileStream, rowsInFile);
+
+                    fileStream = null;
+                    parquetWriter = DEVIntegParquetWriter::construct();
+                    rowsInFile = 0;
+                }
+            }
+
+            if (maxRows && rowCount >= maxRows && !sqlHelper.isEndOfData())
+            {
+                dataTable = sqlHelper.readRows(1);
+                dataRows = dataTable.Rows;
+                if (dataRows.Count)
+                {
+                    warning(strFmt("Exceeding the allowed number of lines %1", maxRows));
+                    this.setExportStatus(DEVIntegExportBulkStatus::Warning);
+                }
+            }
+        }
+        finally
+        {
+            sqlHelper.close();
+        }
+
+        // a full last file was already sent; an export without rows still gets one file
+        if (rowsInFile || !filesSent)
+        {
+            writeTime.Start();
+            fileStream = parquetWriter.finish();
+            writeTime.Stop();
+
+            this.sendExportFile(fileStream, rowsInFile);
+        }
+
+        numberOfLines = any2Int(rowCount);
+
+        info(strFmt("Parquet export: %1 rows, %2 file(s), %3 bytes. SQL read %4 s, Parquet write %5 s, send %6 s",
+            rowCount, filesSent, bytesSent,
+            num2Str(readTime.ElapsedMilliseconds / 1000, 0, 1, 1, 0),
+            num2Str(writeTime.ElapsedMilliseconds / 1000, 0, 1, 1, 0),
+            num2Str(sendTime.ElapsedMilliseconds / 1000, 0, 1, 1, 0)));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>exportDataCSV</Name>
+				<Source><![CDATA[
+    public void exportDataCSV()
+    {
+        ResultSet           resultSet;
+        ResultSetMetaData   resultSetMetaData;
+        container           headerRow;
+        int                 maxRows = messageTypeTableOutbound.SQLMaxRows;
+        int                 rowsPerFile = messageTypeTableOutbound.SQLRowsPerFile;
+        int                 columnCount;
+        int                 rowsInFile;
+        int                 i;
+        boolean             isFileOpen;
+        System.String       quoteText;
 
         reportDelimeter = messageTypeTableOutbound.getFileColumnDelimiter();
+        quoteText       = reportDelimeter + '"\r\n';
+        quoteChars      = quoteText.ToCharArray();
 
-        this.doExecuteQueryResult();
-        ioDataStream.writeRaw(resRow);
+        resultSet = this.getResultSet(messageTypeTableOutbound.SQLText);
+        resultSetMetaData = resultSet.getMetaData();
+        currentRow = 0;
+
+        while (resultSet.next())
+        {
+            // the result set reports its columns only after the first next()
+            if (! columnCount)
+            {
+                columnCount = resultSetMetaData.getColumnCount();
+                for (i = 1; i <= columnCount; i++)
+                {
+                    headerRow += resultSetMetaData.getColumnName(i);
+                }
+            }
+
+            if (maxRows && currentRow >= maxRows)
+            {
+                warning(strFmt("Exceeding the allowed number of lines %1", maxRows));
+                this.setExportStatus(DEVIntegExportBulkStatus::Warning);
+                break;
+            }
+
+            if (! isFileOpen)
+            {
+                this.openCSVFile();
+                this.addResultRow(headerRow, true);
+                isFileOpen = true;
+            }
+            else
+            {
+                this.addNewRow();
+            }
+
+            for (i = 1; i <= columnCount; i++)
+            {
+                // getString cuts a value at 999 characters, see the class remarks
+                this.addRowCell(resultSet.getString(i));
+            }
+            currentRow++;
+            rowsInFile++;
+
+            if (rowsPerFile && rowsInFile >= rowsPerFile)
+            {
+                this.sendCSVFile(rowsInFile);
+                isFileOpen = false;
+                rowsInFile = 0;
+            }
+            else if (rowsInFile mod #CSVBufferRows == 0)
+            {
+                this.flushCSVBuffer();
+            }
+        }
+
+        // a full last file was already sent; an export without rows still gets one (empty) file
+        if (isFileOpen || !filesSent)
+        {
+            if (! isFileOpen)
+            {
+                this.openCSVFile();
+            }
+            this.sendCSVFile(rowsInFile);
+        }
 
         numberOfLines = currentRow;
-        this.sendFileToStorage();
+
+        info(strFmt("CSV export: %1 rows, %2 file(s), %3 bytes. Send %4 s",
+            currentRow, filesSent, bytesSent, num2Str(sendTime.ElapsedMilliseconds / 1000, 0, 1, 1, 0)));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>openCSVFile</Name>
+				<Source><![CDATA[
+    private void openCSVFile()
+    {
+        this.initCSVStream();
+        csvText = new System.Text.StringBuilder();
+        curCellPosition = 0;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>flushCSVBuffer</Name>
+				<Source><![CDATA[
+    private void flushCSVBuffer()
+    {
+        ioDataStream.writeRaw(csvText.ToString());
+        csvText.Clear();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>sendCSVFile</Name>
+				<Source><![CDATA[
+    private void sendCSVFile(int _rowCount)
+    {
+        this.flushCSVBuffer();
+        this.sendExportFile(ioDataStream.getStream(), _rowCount);
+        ioDataStream = null;
     }
 
 ]]></Source>
@@ -38,7 +471,7 @@ public class DEVIntegExportBulkSQL extends DEVIntegExportBulkBase
 				<Source><![CDATA[
     public str getExportDescription()
     {
-        return "Export SQL query to CSV";
+        return "Export SQL query to CSV or Parquet (*.parquet file name)";
     }
 
 ]]></Source>
@@ -68,8 +501,8 @@ public class DEVIntegExportBulkSQL extends DEVIntegExportBulkBase
         Statement   statement = connection.createStatement();
         SqlStatementExecutePermission permission;
         ResultSet resultSet;
-          
-        
+
+
         permission = new SqlStatementExecutePermission(_strQuery);
         permission.assert();
 
@@ -102,7 +535,7 @@ public class DEVIntegExportBulkSQL extends DEVIntegExportBulkBase
 				<Source><![CDATA[
     void  addNewRow()
     {
-        textBuffer.appendText('\n');
+        csvText.Append('\n');
         curCellPosition = 0;
     }
 
@@ -113,70 +546,25 @@ public class DEVIntegExportBulkSQL extends DEVIntegExportBulkBase
 				<Source><![CDATA[
     void  addRowCell(str  _cellData)
     {
+        System.String cellData = _cellData;
+
         curCellPosition++;
         if (curCellPosition > 1)
         {
-            textBuffer.appendText(reportDelimeter);
+            csvText.Append(reportDelimeter);
         }
-        textBuffer.appendText(_cellData);
-    }
 
-]]></Source>
-			</Method>
-			<Method>
-				<Name>doExecuteQueryResult</Name>
-				<Source><![CDATA[
-    public void doExecuteQueryResult()
-    {
-        int         i;
-        container   expectedSubResult;
-        ResultSet   resultSet;
-        ResultSetMetaData  resultSetMetaData;
-        boolean     isFirstRow = true;
-        int         maxColumnCount;
-        
-        ;
-        textBuffer = new TextBuffer();
-
-        resultSet = this.getResultSet(messageTypeTableOutbound.SQLText);
-        resultSetMetaData = resultSet.getMetaData();
-        currentRow = 0;
-
-        while(resultSet.next())
+        // RFC 4180: a value with the delimiter, a quote or a line break goes in quotes, its quotes doubled
+        if (cellData.IndexOfAny(quoteChars) >= 0)
         {
-            if (messageTypeTableOutbound.SQLMaxRows && currentRow > messageTypeTableOutbound.SQLMaxRows)
-            {
-                warning(strFmt("Exceeding the allowed number of lines %1", messageTypeTableOutbound.SQLMaxRows));
-                this.setExportStatus(DEVIntegExportBulkStatus::Warning);
-                break;
-            }
-            currentRow++;
-            //print row headers
-            if (isFirstRow)
-            {
-                expectedSubResult = connull();
-                for ( i = 1; i <= resultSetMetaData.getColumnCount(); i++)
-                {
-                    expectedSubResult += resultSetMetaData.getColumnName(i);
-                }
-                this.addResultRow(expectedSubResult, true);
-                isFirstRow = false;
-
-                maxColumnCount = resultSetMetaData.getColumnCount();
-            }
-            else
-            {
-                this.addNewRow();
-            }
-            str     sTmp;
-            for ( i = 1; i <= maxColumnCount; i++)
-            {
-                sTmp = resultSet.getString(i);
-
-                this.addRowCell(sTmp);
-            }
+            csvText.Append('"');
+            csvText.Append(cellData.Replace('"', '""'));
+            csvText.Append('"');
         }
-        resRow = textBuffer.getText();
+        else
+        {
+            csvText.Append(cellData);
+        }
     }
 
 ]]></Source>

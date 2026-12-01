@@ -210,6 +210,23 @@
 			<Label>Max rows</Label>
 		</AxTableField>
 		<AxTableField xmlns=""
+			i:type="AxTableFieldInt">
+			<Name>SQLRowsPerFile</Name>
+			<ExtendedDataType>PositiveNumber</ExtendedDataType>
+			<HelpText>Maximum rows in one file. More rows go to several files, numbered _0001, _0002 and so on. 0 = one file</HelpText>
+			<IsSystemGenerated>Yes</IsSystemGenerated>
+			<Label>Rows per file</Label>
+		</AxTableField>
+		<AxTableField xmlns=""
+			i:type="AxTableFieldEnum">
+			<Name>SQLCompletionFile</Name>
+			<ExtendedDataType>NoYesId</ExtendedDataType>
+			<HelpText>After the last file, also write the file [file name]_done.json that lists the exported files with their rows and sizes. A reader can use it to check that the export is complete</HelpText>
+			<IsSystemGenerated>Yes</IsSystemGenerated>
+			<Label>Completion file</Label>
+			<EnumType>NoYes</EnumType>
+		</AxTableField>
+		<AxTableField xmlns=""
 			i:type="AxTableFieldString">
 			<Name>CompanyRange</Name>
 			<ExtendedDataType>Range</ExtendedDataType>
