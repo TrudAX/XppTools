@@ -94,6 +94,40 @@ public class DEVIntegMessageTypeService extends common
 
 ]]></Source>
 			</Method>
+			<Method>
+				<Name>validateWrite</Name>
+				<Source><![CDATA[
+    public boolean validateWrite()
+    {
+        boolean                     ret;
+        DEVIntegMessageTypeService  messageTypeService;
+
+        ret = super();
+
+        // One message type for a class, unless the class finds the message type of a call itself
+        if (ret && this.ClassName)
+        {
+            select firstonly messageTypeService
+                where messageTypeService.ClassName == this.ClassName &&
+                      messageTypeService.RecId     != this.RecId;
+
+            if (messageTypeService.RecId)
+            {
+                DEVIntegServiceExportBase serviceExportBase = this.getActionClass();
+
+                if (! serviceExportBase || ! serviceExportBase.allowMultipleMessageTypes())
+                {
+                    ret = checkFailed(strFmt("Message %1 with the same class %2 already exists",
+                        messageTypeService.MessageTypeId, messageTypeService.ClassName));
+                }
+            }
+        }
+
+        return ret;
+    }
+
+]]></Source>
+			</Method>
 		</Methods>
 	</SourceCode>
 	<FormRef>DEVIntegMessageTypeService</FormRef>
@@ -250,6 +284,7 @@ public class DEVIntegMessageTypeService extends common
 		</AxTableIndex>
 		<AxTableIndex>
 			<Name>ClassNameIdx</Name>
+			<AllowDuplicates>Yes</AllowDuplicates>
 			<Fields>
 				<AxTableIndexField>
 					<DataField>ClassName</DataField>

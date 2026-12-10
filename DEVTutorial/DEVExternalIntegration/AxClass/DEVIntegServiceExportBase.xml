@@ -100,11 +100,7 @@ public class DEVIntegServiceExportBase
 
             DictClass builderClass = new DictClass(classIdGet(this));
 
-            integMessageTypeService = DEVIntegMessageTypeService::findByClassName(builderClass.name());
-            if (! integMessageTypeService.RecId)
-            {
-                throw error(strFmt("External Integration - Service message type is not setup for %1 class", builderClass.name()));
-            }
+            integMessageTypeService = this.findMessageType(_contractClass);
 
             if (integMessageTypeService.LogType == DEVIntegServiceExportLogType::Full ||
                 integMessageTypeService.LogType == DEVIntegServiceExportLogType::Request ||
@@ -121,7 +117,7 @@ public class DEVIntegServiceExportBase
                 if (integMessageTypeService.LogType == DEVIntegServiceExportLogType::Full ||
                     integMessageTypeService.LogType == DEVIntegServiceExportLogType::Request )
                 {
-                    integServiceExportLog.ContractData          = FormJsonSerializer::serializeClass(_contractClass);
+                    integServiceExportLog.ContractData          = this.contractToJson(_contractClass);
                     integServiceExportLog.insert();
 
                     response.parmLogTableRecId(integServiceExportLog.RecId);
@@ -175,7 +171,7 @@ public class DEVIntegServiceExportBase
             }
             if (integMessageTypeService.LogType != DEVIntegServiceExportLogType::None)
             {
-                integServiceExportLog.ContractData          = FormJsonSerializer::serializeClass(_contractClass);
+                integServiceExportLog.ContractData          = this.contractToJson(_contractClass);
 
                 this.processEndLog(DEVIntegServiceExportLogStatus::Error, _methodName, response, any2Int(stopwatch.get_ElapsedMilliseconds()));
 
@@ -196,13 +192,15 @@ public class DEVIntegServiceExportBase
 			<Method>
 				<Name>initDataTableHelper</Name>
 				<Source><![CDATA[
-    public void initDataTableHelper()
+    public DEVIntegDataTableHelper initDataTableHelper()
     {
         if (! dataTableHelper)
         {
             dataTableHelper = new DEVIntegDataTableHelper();
             dataTableHelper.createDataSet('ServiceExportDataSet');
         }
+
+        return dataTableHelper;
     }
 
 ]]></Source>
@@ -229,6 +227,105 @@ public class DEVIntegServiceExportBase
     public str getDescription()
     {
         return "";
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>findMessageType</Name>
+				<Source><![CDATA[
+    protected DEVIntegMessageTypeService findMessageType(Object _contractClass)
+    {
+        ClassName                  className = classId2Name(classIdGet(this));
+        DEVIntegMessageTypeService messageTypeService = DEVIntegMessageTypeService::findByClassName(className);
+
+        if (! messageTypeService.RecId)
+        {
+            throw error(strFmt("External Integration - Service message type is not setup for %1 class", className));
+        }
+
+        return messageTypeService;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>contractToJson</Name>
+				<Source><![CDATA[
+    public str contractToJson(Object _contractClass)
+    {
+        return FormJsonSerializer::serializeClass(_contractClass);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>allowMultipleMessageTypes</Name>
+				<Source><![CDATA[
+    // Yes: several message types can have this class, and findMessageType finds the one of a call
+    public boolean allowMultipleMessageTypes()
+    {
+        return false;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customScriptEngine</Name>
+				<Source><![CDATA[
+    public DEVIntegCustomScriptBase customScriptEngine()
+    {
+        return null;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customScriptSupported</Name>
+				<Source><![CDATA[
+    public boolean customScriptSupported()
+    {
+        return this.customScriptEngine() != null;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customScriptDefault</Name>
+				<Source><![CDATA[
+    public str customScriptDefault()
+    {
+        return '';
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>testInit</Name>
+				<Source><![CDATA[
+    // Called by the test form with the record it was opened from
+    public void testInit(Common _callerRecord)
+    {
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>testContractSample</Name>
+				<Source><![CDATA[
+    public str testContractSample(Object _emptyContract, DEVIntegMessageTypeService _messageTypeService)
+    {
+        return DEVIntegServiceExportBase::serialiseXppObject(_emptyContract);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>testContractFromJson</Name>
+				<Source><![CDATA[
+    public Object testContractFromJson(ClassId _contractClassId, str _json)
+    {
+        return FormJsonSerializer::deserializeObject(_contractClassId, _json);
     }
 
 ]]></Source>

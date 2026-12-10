@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AxService xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+	<Name>DEVIntegTutorialServiceCustomScript</Name>
+	<Class>DEVIntegTutorialServiceCustomScript</Class>
+	<Description>External integration custom script service</Description>
+	<ExternalName>DEVIntegTutorialServiceCustomScript</ExternalName>
+	<ServiceOperations>
+		<AxServiceOperation>
+			<Name>runScript</Name>
+			<Method>runScript</Method>
+			<SubscriberAccessLevel>
+				<Read>Allow</Read>
+			</SubscriberAccessLevel>
+		</AxServiceOperation>
+	</ServiceOperations>
+</AxService>

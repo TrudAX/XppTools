@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AxClass xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+	<Name>DEVIntegCustomScriptBase</Name>
+	<SourceCode>
+		<Declaration><![CDATA[
+// The script engine of custom scripts. This model has none: a class that runs scripts returns one from customScriptEngine()
+public class DEVIntegCustomScriptBase
+{
+    // boolean isExportRequired(Common _sender, DataEventType _eventType)
+    public const str FunctionOutbound = 'isExportRequired';
+
+    // void processRequest(DEVIntegServiceExportBase _thisVar, DEVIntegJObject _request, DEVIntegServiceExportResponseContract _response)
+    public const str FunctionService  = 'processRequest';
+
+}
+]]></Declaration>
+		<Methods>
+			<Method>
+				<Name>validate</Name>
+				<Source><![CDATA[
+    public boolean validate(str _scriptText, str _function)
+    {
+        throw error(Error::missingOverload(funcName()));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>callOutbound</Name>
+				<Source><![CDATA[
+    public boolean callOutbound(str _scriptText, Common _sender, DataEventType _eventType)
+    {
+        throw error(Error::missingOverload(funcName()));
+    }
+
+]]></Source>
+			</Method>
+		</Methods>
+	</SourceCode>
+</AxClass>

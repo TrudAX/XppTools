@@ -50,6 +50,84 @@ public class DEVIntegMessageTypeTableOutbound extends common
 ]]></Source>
 			</Method>
 			<Method>
+				<Name>findEnabledCached</Name>
+				<Source><![CDATA[
+    // The enabled message type of a class and its active script text: every table event of an export class asks for them.
+    // Cleared when a message type or a script version changes. An entry is also read again after CacheSeconds,
+    // for another AOS and for a change that was rolled back.
+    public static container findEnabledCached(Name _className)
+    {
+        const int            CacheSeconds = 60;
+        SysGlobalObjectCache cache = classFactory.globalObjectCache();
+        container            ret = cache.find(tableStr(DEVIntegMessageTypeTableOutbound), [_className]);
+        utcdatetime          loadedAt;
+
+        if (ret != conNull())
+        {
+            loadedAt = conPeek(ret, 3);
+        }
+
+        if (ret == conNull() || DateTimeUtil::getDifference(DateTimeUtil::utcNow(), loadedAt) > CacheSeconds)
+        {
+            DEVIntegMessageTypeTableOutbound messageType = DEVIntegMessageTypeTableOutbound::findEnabled(_className);
+            DEVIntegCustomScriptVersion      scriptVersion = DEVIntegCustomScriptVersion::findActive(messageType.MessageTypeIdOutbound, '');
+
+            ret = [messageType, scriptVersion.ScriptText, DateTimeUtil::utcNow()];
+            cache.insert(tableStr(DEVIntegMessageTypeTableOutbound), [_className], ret);
+        }
+
+        return ret;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>flushCache</Name>
+				<Source><![CDATA[
+    public static void flushCache()
+    {
+        classFactory.globalObjectCache().clear(tableStr(DEVIntegMessageTypeTableOutbound));
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>insert</Name>
+				<Source><![CDATA[
+    public void insert()
+    {
+        super();
+
+        DEVIntegMessageTypeTableOutbound::flushCache();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>update</Name>
+				<Source><![CDATA[
+    public void update()
+    {
+        super();
+
+        DEVIntegMessageTypeTableOutbound::flushCache();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>delete</Name>
+				<Source><![CDATA[
+    public void delete()
+    {
+        super();
+
+        DEVIntegMessageTypeTableOutbound::flushCache();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
 				<Name>connectionType</Name>
 				<Source><![CDATA[
     DEVIntegConnectionType connectionType()
@@ -179,6 +257,57 @@ public class DEVIntegMessageTypeTableOutbound extends common
             }
         }
     
+        return ret;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>validateField</Name>
+				<Source><![CDATA[
+    public boolean validateField(FieldId _fieldIdToCheck)
+    {
+        boolean ret = super(_fieldIdToCheck);
+
+        if (_fieldIdToCheck == fieldNum(DEVIntegMessageTypeTableOutbound, ScriptIncludedTables) ||
+            _fieldIdToCheck == fieldNum(DEVIntegMessageTypeTableOutbound, ScriptExcludedTables))
+        {
+            str            tableList = this.(_fieldIdToCheck);
+            ListEnumerator names = strSplit(strRem(tableList, ' '), ',').getEnumerator();
+
+            while (names.moveNext())
+            {
+                if (names.current() && !tableName2Id(names.current()))
+                {
+                    ret = checkFailed(strFmt("Table '%1' doesn't exist.", names.current()));
+                }
+            }
+        }
+
+        return ret;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>isCustomScriptTable</Name>
+				<Source><![CDATA[
+    public boolean isCustomScriptTable(TableId _tableId)
+    {
+        str     tableName = ',' + tableId2Name(_tableId) + ',';
+        str     includedTables = ',' + strRem(this.ScriptIncludedTables, ' ') + ',';
+        str     excludedTables = ',' + strRem(this.ScriptExcludedTables, ' ') + ',';
+        boolean ret = true;
+
+        if (strScan(excludedTables, tableName, 1, strLen(excludedTables)))
+        {
+            ret = false;
+        }
+        else if (this.ScriptIncludedTables && !strScan(includedTables, tableName, 1, strLen(includedTables)))
+        {
+            ret = false;
+        }
+
         return ret;
     }
 
@@ -884,6 +1013,20 @@ public class DEVIntegMessageTypeTableOutbound extends common
 			<HelpText>Include headers to the resulting export file</HelpText>
 			<Label>Include header</Label>
 			<EnumType>NoYes</EnumType>
+		</AxTableField>
+		<AxTableField xmlns=""
+			i:type="AxTableFieldString">
+			<Name>ScriptIncludedTables</Name>
+			<ExtendedDataType>Description255</ExtendedDataType>
+			<HelpText>Table names separated by commas, for example PurchTable, CustTable. Only the events of these tables reach the custom script. Empty: no filter.</HelpText>
+			<Label>Included tables</Label>
+		</AxTableField>
+		<AxTableField xmlns=""
+			i:type="AxTableFieldString">
+			<Name>ScriptExcludedTables</Name>
+			<ExtendedDataType>Description255</ExtendedDataType>
+			<HelpText>Table names separated by commas. The events of these tables never reach the custom script. Empty: no filter.</HelpText>
+			<Label>Excluded tables</Label>
 		</AxTableField>
 	</Fields>
 	<FullTextIndexes />

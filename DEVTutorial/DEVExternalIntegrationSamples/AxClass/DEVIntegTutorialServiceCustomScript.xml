@@ -1,0 +1,309 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AxClass xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+	<Name>DEVIntegTutorialServiceCustomScript</Name>
+	<SourceCode>
+		<Declaration><![CDATA[
+// POST /api/services/DEVIntegTutorialServiceCustomScriptGroup/DEVIntegTutorialServiceCustomScript/runScript
+// { "_contract": { "MessageTypeId": "...", "CompanyId": "USMF", "Parameters": { any JSON } } }
+public class DEVIntegTutorialServiceCustomScript extends DEVIntegServiceExportBase
+{
+    // Set by the test form only: the version to run instead of the active one
+    DEVIntegCustomScriptVersion testScriptVersion;
+
+}
+]]></Declaration>
+		<Methods>
+			<Method>
+				<Name>runScript</Name>
+				<Source><![CDATA[
+    public DEVIntegServiceExportResponseContract runScript(DEVIntegTutorialServiceCustomScriptContract _contract)
+    {
+        return this.serviceCallProcess(methodStr(DEVIntegTutorialServiceCustomScript, calculateRunScript), _contract);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>calculateRunScript</Name>
+				<Source><![CDATA[
+    public void calculateRunScript(DEVIntegTutorialServiceCustomScriptContract _contract, DEVIntegServiceExportResponseContract _response)
+    {
+        str             scriptText = this.scriptText(integMessageTypeService.MessageTypeId);
+        CompanyId       companyId = _contract.parmCompanyId() ? _contract.parmCompanyId() : curExt();
+        DEVIntegJObject request = DEVIntegJObject::create(_contract.parmParameters());
+
+        if (!scriptText)
+        {
+            throw error(strFmt("Service message type %1 has no script", integMessageTypeService.MessageTypeId));
+        }
+
+        if (!xDataArea::exist(companyId))
+        {
+            throw error(strFmt("Company %1 does not exist", companyId));
+        }
+
+        if (!request)
+        {
+            request = DEVIntegJObject::construct();
+        }
+
+        // Nothing is added before or after the script, so the same code gives the same answer in a class
+        changecompany(companyId)
+        {
+            new DEVIntegTutorialCustomScript().callService(scriptText, this, request, _response);
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>scriptText</Name>
+				<Source><![CDATA[
+    protected str scriptText(DEVIntegMessageTypeServiceId _messageTypeId)
+    {
+        if (testScriptVersion.RecId && testScriptVersion.MessageTypeServiceId == _messageTypeId)
+        {
+            return testScriptVersion.ScriptText;
+        }
+
+        DEVIntegCustomScriptVersion scriptVersion = DEVIntegCustomScriptVersion::findActive('', _messageTypeId);
+
+        return scriptVersion.RecId ? scriptVersion.ScriptText : this.customScriptDefault();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>findMessageType</Name>
+				<Source><![CDATA[
+    protected DEVIntegMessageTypeService findMessageType(Object _contractClass)
+    {
+        DEVIntegTutorialServiceCustomScriptContract contract = _contractClass as DEVIntegTutorialServiceCustomScriptContract;
+        ClassName                           className = classId2Name(classIdGet(this));
+        DEVIntegMessageTypeService          messageTypeService;
+
+        if (!contract || !contract.parmMessageTypeId())
+        {
+            throw error("MessageTypeId is required");
+        }
+
+        messageTypeService = DEVIntegMessageTypeService::find(contract.parmMessageTypeId());
+
+        if (!messageTypeService.RecId || messageTypeService.ClassName != className)
+        {
+            throw error(strFmt("External Integration - Service message type %1 is not setup for %2 class", contract.parmMessageTypeId(), className));
+        }
+
+        return messageTypeService;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>contractToJson</Name>
+				<Source><![CDATA[
+    public str contractToJson(Object _contractClass)
+    {
+        DEVIntegTutorialServiceCustomScriptContract contract = _contractClass as DEVIntegTutorialServiceCustomScriptContract;
+        Newtonsoft.Json.Linq.JObject        contractJson = new Newtonsoft.Json.Linq.JObject();
+
+        if (!contract)
+        {
+            return super(_contractClass);
+        }
+
+        contractJson.Add('MessageTypeId', contract.parmMessageTypeId());
+        contractJson.Add('CompanyId', contract.parmCompanyId());
+
+        Newtonsoft.Json.Linq.JObject parametersJson = contract.parmParameters();
+
+        if (parametersJson != null)
+        {
+            contractJson.Add('Parameters', parametersJson.DeepClone());
+        }
+
+        return Newtonsoft.Json.JsonConvert::SerializeObject(contractJson);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>allowMultipleMessageTypes</Name>
+				<Source><![CDATA[
+    public boolean allowMultipleMessageTypes()
+    {
+        return true;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customScriptEngine</Name>
+				<Source><![CDATA[
+    public DEVIntegCustomScriptBase customScriptEngine()
+    {
+        return new DEVIntegTutorialCustomScript();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customScriptDefault</Name>
+				<Source><![CDATA[
+    public str customScriptDefault()
+    {
+        return @'// Custom service script. processRequest runs for every request of this message type.
+// It is written as a calculate method of a service class (DEVIntegServiceExportBase), with _thisVar in place of "this".
+// To move the code into a class, replace _thisVar by this.
+//   _thisVar  : the service object. initDataTableHelper returns the helper that builds the tables of the answer
+//               (addDataTable, addRowItem, addRow), addDataTableHelperToResponse puts them into the response
+//   _request  : the "Parameters" object of the request: getValueString, getValueInt, getValueReal, getValueDate, readNextArrayItem
+//   _response : the answer: parmMessageData and parmIsSuccess(true) for a single value
+// It runs in the company of the request ("CompanyId") with the rights of the caller. An error: throw error("...").
+void processRequest(DEVIntegServiceExportBase _thisVar, DEVIntegJObject _request, DEVIntegServiceExportResponseContract _response)
+{
+    CustTable   custTable;
+    CustGroupId custGroupId = _request.getValueString("CustGroup");
+    int         maxRows = _request.getValueInt("Top");
+    int         rows;
+
+    if (!custGroupId)
+    {
+        throw error("CustGroup is required");
+    }
+
+    DEVIntegDataTableHelper helper = _thisVar.initDataTableHelper();
+
+    helper.addDataTable("Customer");
+
+    while select custTable
+        order by AccountNum
+        where custTable.CustGroup == custGroupId
+    {
+        helper.addRowItem("AccountNum", custTable.AccountNum);
+        helper.addRowItem("Name", custTable.name());
+        helper.addRowItem("Currency", custTable.Currency);
+        helper.addRow();
+
+        rows++;
+        if (maxRows && rows >= maxRows)
+        {
+            break;
+        }
+    }
+
+    _thisVar.addDataTableHelperToResponse(_response);
+
+    _response.parmMessageData(strFmt("%1 customer(s) of group %2 in %3", rows, custGroupId, curExt()));
+}
+
+// Optional: the Parameters that "Show contract" of the test form proposes
+str sampleParameters()
+{
+    return "{\"CustGroup\":\"30\",\"Top\":5}";
+}
+';
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>getDescription</Name>
+				<Source><![CDATA[
+    public str getDescription()
+    {
+        return "Custom script service: parameters and logic in X++ script";
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>testInit</Name>
+				<Source><![CDATA[
+    public void testInit(Common _callerRecord)
+    {
+        if (_callerRecord.TableId == tableNum(DEVIntegCustomScriptVersion))
+        {
+            testScriptVersion = DEVIntegCustomScriptVersion::findRecId(_callerRecord.RecId);
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>testContractSample</Name>
+				<Source><![CDATA[
+    public str testContractSample(Object _emptyContract, DEVIntegMessageTypeService _messageTypeService)
+    {
+        Newtonsoft.Json.Linq.JObject contractJson = new Newtonsoft.Json.Linq.JObject();
+        Newtonsoft.Json.Linq.JObject parametersJson;
+        str                          sample = new DEVIntegTutorialCustomScript().callServiceSample(this.scriptText(_messageTypeService.MessageTypeId));
+
+        try
+        {
+            parametersJson = sample ? Newtonsoft.Json.Linq.JObject::Parse(sample) : new Newtonsoft.Json.Linq.JObject();
+        }
+        catch (Exception::CLRError)
+        {
+            throw error(strFmt("%1() of the script doesn't return a JSON object: %2", DEVIntegTutorialCustomScript::FunctionServiceSample, sample));
+        }
+
+        contractJson.Add('MessageTypeId', _messageTypeService.MessageTypeId);
+        contractJson.Add('CompanyId', curExt());
+        contractJson.Add('Parameters', parametersJson);
+
+        return contractJson.ToString();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>testContractFromJson</Name>
+				<Source><![CDATA[
+    // Parameters is free-form JSON, which FormJsonSerializer can't read into the contract
+    public Object testContractFromJson(ClassId _contractClassId, str _json)
+    {
+        DEVIntegTutorialServiceCustomScriptContract contract = new DEVIntegTutorialServiceCustomScriptContract();
+        Newtonsoft.Json.Linq.JObject        contractJson;
+        System.StringComparison             ignoreCase = System.StringComparison::OrdinalIgnoreCase;
+
+        try
+        {
+            contractJson = Newtonsoft.Json.Linq.JObject::Parse(_json);
+        }
+        catch (Exception::CLRError)
+        {
+            throw error(strFmt("The contract is not a JSON object: %1", AifUtil::getClrErrorMessage()));
+        }
+
+        Newtonsoft.Json.Linq.JToken token = contractJson.GetValue('MessageTypeId', ignoreCase);
+
+        if (token != null && token.Type != Newtonsoft.Json.Linq.JTokenType::Null)
+        {
+            contract.parmMessageTypeId(token.ToString());
+        }
+
+        token = contractJson.GetValue('CompanyId', ignoreCase);
+
+        if (token != null && token.Type != Newtonsoft.Json.Linq.JTokenType::Null)
+        {
+            contract.parmCompanyId(token.ToString());
+        }
+
+        token = contractJson.GetValue('Parameters', ignoreCase);
+
+        if (token != null && token.Type == Newtonsoft.Json.Linq.JTokenType::Object)
+        {
+            Newtonsoft.Json.Linq.JObject parametersJson = token;
+
+            contract.parmParameters(parametersJson);
+        }
+
+        return contract;
+    }
+
+]]></Source>
+			</Method>
+		</Methods>
+	</SourceCode>
+</AxClass>

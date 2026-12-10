@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AxClass xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+	<Name>DEVIntegTutorialServiceCustomScriptContract</Name>
+	<SourceCode>
+		<Declaration><![CDATA[
+[DataContractAttribute]
+public class DEVIntegTutorialServiceCustomScriptContract
+{
+    DEVIntegMessageTypeServiceId messageTypeId;
+    CompanyId                    companyId;
+    Newtonsoft.Json.Linq.JObject parameters;
+
+}
+]]></Declaration>
+		<Methods>
+			<Method>
+				<Name>parmMessageTypeId</Name>
+				<Source><![CDATA[
+    [DataMemberAttribute(identifierStr(MessageTypeId))]
+    public DEVIntegMessageTypeServiceId parmMessageTypeId(DEVIntegMessageTypeServiceId _messageTypeId = messageTypeId)
+    {
+        messageTypeId = _messageTypeId;
+        return messageTypeId;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>parmCompanyId</Name>
+				<Source><![CDATA[
+    [DataMemberAttribute(identifierStr(CompanyId))]
+    public CompanyId parmCompanyId(CompanyId _companyId = companyId)
+    {
+        companyId = _companyId;
+        return companyId;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>parmParameters</Name>
+				<Source><![CDATA[
+    [DataMemberAttribute(identifierStr(Parameters))]
+    public Newtonsoft.Json.Linq.JObject parmParameters(Newtonsoft.Json.Linq.JObject _parameters = parameters)
+    {
+        parameters = _parameters;
+        return parameters;
+    }
+
+]]></Source>
+			</Method>
+		</Methods>
+	</SourceCode>
+</AxClass>

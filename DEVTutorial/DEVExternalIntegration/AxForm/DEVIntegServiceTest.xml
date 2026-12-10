@@ -47,6 +47,50 @@ public class DEVIntegServiceTest extends FormRun
 
 ]]></Source>
 			</Method>
+			<Method>
+				<Name>init</Name>
+				<Source><![CDATA[
+    public void init()
+    {
+        super();
+
+        // Opened from a script version: the test runs that version of its message type, also when it is not active
+        if (element.args() && element.args().dataset() == tableNum(DEVIntegCustomScriptVersion))
+        {
+            DEVIntegCustomScriptVersion scriptVersion = element.args().record();
+            QueryBuildDataSource        qbds = DEVIntegMessageTypeService_ds.queryBuildDataSource();
+
+            qbds.clearDynalinks();
+            qbds.addRange(fieldNum(DEVIntegMessageTypeService, MessageTypeId)).value(queryValue(scriptVersion.MessageTypeServiceId));
+
+            element.design().caption(strFmt("Service test - script version %1", scriptVersion.VersionNum));
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>serviceClass</Name>
+				<Source><![CDATA[
+    DEVIntegServiceExportBase serviceClass()
+    {
+        DEVIntegServiceExportBase serviceExportBase = DEVIntegMessageTypeService.getActionClass();
+
+        if (! serviceExportBase)
+        {
+            throw error(strFmt("Class %1 is not a service class of External Integration", DEVIntegMessageTypeService.ClassName));
+        }
+
+        if (element.args() && element.args().dataset())
+        {
+            serviceExportBase.testInit(element.args().record());
+        }
+
+        return serviceExportBase;
+    }
+
+]]></Source>
+			</Method>
 		</Methods>
 		<DataSources xmlns="" />
 		<DataControls xmlns="">
@@ -76,7 +120,7 @@ public class DEVIntegServiceTest extends FormRun
             {
                 Object objContract = dictClassContract.makeObject();
 
-                ContractStringControl.text(DEVIntegServiceExportBase::serialiseXppObject(objContract));
+                ContractStringControl.text(element.serviceClass().testContractSample(objContract, DEVIntegMessageTypeService));
             }
 
             ContractVarText.text(strFmt('{"%1": %% }', tmpClassMethods.ParameterName));
@@ -121,8 +165,8 @@ public class DEVIntegServiceTest extends FormRun
                 return;
             }
 
-            Object contractObject = FormJsonSerializer::deserializeObject(dictClassContract.id(), ContractStringControl.text());
-            Object mainClass = dictClass.makeObject();
+            DEVIntegServiceExportBase mainClass = element.serviceClass();
+            Object contractObject = mainClass.testContractFromJson(dictClassContract.id(), ContractStringControl.text());
             Object res;
 
             res = dictClass.callObject(dictMethod.name(), mainClass, contractObject);

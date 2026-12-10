@@ -1,0 +1,453 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AxClass xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+	<Name>DEVIntegTutorialExportCustomer</Name>
+	<SourceCode>
+		<Declaration><![CDATA[
+// Tutorial: a customer is exported when the customer, its party, an address or a contact changes.
+// The custom script of the message type decides which changes count.
+public class DEVIntegTutorialExportCustomer extends DEVIntegExportMessageBase
+{
+}
+]]></Declaration>
+		<Methods>
+			<Method>
+				<Name>construct</Name>
+				<Source><![CDATA[
+    public static DEVIntegTutorialExportCustomer construct()
+    {
+        return new DEVIntegTutorialExportCustomer();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>getDescription</Name>
+				<Source><![CDATA[
+    public str getDescription()
+    {
+        return "Tutorial - Export customer, addresses, contacts (script)";
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customScriptEngine</Name>
+				<Source><![CDATA[
+    public DEVIntegCustomScriptBase customScriptEngine()
+    {
+        return new DEVIntegTutorialCustomScript();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customScriptDefault</Name>
+				<Source><![CDATA[
+    public str customScriptDefault()
+    {
+        return @'// Decides whether the change of a record marks its customer for export.
+//   _sender    : the record after the change. _sender.orig() has the values before it.
+//   _eventType : DataEventType::Inserted, Updated or Deleted
+// Return true to export.
+boolean isExportRequired(Common _sender, DataEventType _eventType)
+{
+    boolean res;
+
+    switch (_sender.TableId)
+    {
+        case tableNum(CustTable):
+            CustTable custTable = _sender as CustTable;
+            CustTable custTableOrig = custTable.orig();
+
+            res = _eventType == DataEventType::Inserted
+                || custTable.CustGroup  != custTableOrig.CustGroup
+                || custTable.Currency   != custTableOrig.Currency
+                || custTable.PaymTermId != custTableOrig.PaymTermId
+                || custTable.Blocked    != custTableOrig.Blocked;
+            break;
+
+        case tableNum(LogisticsPostalAddress):
+            // Every change of an address
+            res = true;
+            break;
+
+        case tableNum(LogisticsElectronicAddress):
+            LogisticsElectronicAddress electronicAddress = _sender as LogisticsElectronicAddress;
+
+            res = electronicAddress.Type == LogisticsElectronicAddressMethodType::Phone
+                || electronicAddress.Type == LogisticsElectronicAddressMethodType::Email;
+            break;
+
+        default:
+            // A party: DirPartyTable or one of its child tables, such as DirOrganization
+            if (_sender is DirPartyTable)
+            {
+                DirPartyTable party = _sender as DirPartyTable;
+
+                res = party.Name != party.orig().Name;
+            }
+    }
+
+    return res;
+}
+';
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>processTableEvent</Name>
+				<Source><![CDATA[
+    public static void processTableEvent(Common _sender, DataEventType _eventType)
+    {
+        DEVIntegTutorialExportCustomer exportMessage = DEVIntegTutorialExportCustomer::construct();
+
+        if (exportMessage.isExportRequiredByScript(_sender, _eventType))
+        {
+            exportMessage.insertFromCommon(_sender);
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>CustTable_onInserted</Name>
+				<Source><![CDATA[
+    [DataEventHandler(tableStr(CustTable), DataEventType::Inserted)]
+    public static void CustTable_onInserted(Common sender, DataEventArgs e)
+    {
+        DEVIntegTutorialExportCustomer::processTableEvent(sender, DataEventType::Inserted);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>CustTable_onUpdated</Name>
+				<Source><![CDATA[
+    [DataEventHandler(tableStr(CustTable), DataEventType::Updated)]
+    public static void CustTable_onUpdated(Common sender, DataEventArgs e)
+    {
+        DEVIntegTutorialExportCustomer::processTableEvent(sender, DataEventType::Updated);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>DirPartyTable_onUpdated</Name>
+				<Source><![CDATA[
+    [DataEventHandler(tableStr(DirPartyTable), DataEventType::Updated)]
+    public static void DirPartyTable_onUpdated(Common sender, DataEventArgs e)
+    {
+        DEVIntegTutorialExportCustomer::processTableEvent(sender, DataEventType::Updated);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>LogisticsPostalAddress_onInserted</Name>
+				<Source><![CDATA[
+    [DataEventHandler(tableStr(LogisticsPostalAddress), DataEventType::Inserted)]
+    public static void LogisticsPostalAddress_onInserted(Common sender, DataEventArgs e)
+    {
+        DEVIntegTutorialExportCustomer::processTableEvent(sender, DataEventType::Inserted);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>LogisticsPostalAddress_onUpdated</Name>
+				<Source><![CDATA[
+    [DataEventHandler(tableStr(LogisticsPostalAddress), DataEventType::Updated)]
+    public static void LogisticsPostalAddress_onUpdated(Common sender, DataEventArgs e)
+    {
+        DEVIntegTutorialExportCustomer::processTableEvent(sender, DataEventType::Updated);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>LogisticsElectronicAddress_onInserted</Name>
+				<Source><![CDATA[
+    [DataEventHandler(tableStr(LogisticsElectronicAddress), DataEventType::Inserted)]
+    public static void LogisticsElectronicAddress_onInserted(Common sender, DataEventArgs e)
+    {
+        DEVIntegTutorialExportCustomer::processTableEvent(sender, DataEventType::Inserted);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>LogisticsElectronicAddress_onUpdated</Name>
+				<Source><![CDATA[
+    [DataEventHandler(tableStr(LogisticsElectronicAddress), DataEventType::Updated)]
+    public static void LogisticsElectronicAddress_onUpdated(Common sender, DataEventArgs e)
+    {
+        DEVIntegTutorialExportCustomer::processTableEvent(sender, DataEventType::Updated);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>LogisticsElectronicAddress_onDeleted</Name>
+				<Source><![CDATA[
+    [DataEventHandler(tableStr(LogisticsElectronicAddress), DataEventType::Deleted)]
+    public static void LogisticsElectronicAddress_onDeleted(Common sender, DataEventArgs e)
+    {
+        DEVIntegTutorialExportCustomer::processTableEvent(sender, DataEventType::Deleted);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>insertFromCommon</Name>
+				<Source><![CDATA[
+    public void insertFromCommon(Common _sender)
+    {
+        switch (_sender.TableId)
+        {
+            case tableNum(CustTable):
+                this.insertFromCustTable(_sender as CustTable);
+                break;
+
+            case tableNum(LogisticsPostalAddress):
+                LogisticsPostalAddress postalAddress = _sender as LogisticsPostalAddress;
+
+                this.insertFromLocation(postalAddress.Location);
+                break;
+
+            case tableNum(LogisticsElectronicAddress):
+                LogisticsElectronicAddress electronicAddress = _sender as LogisticsElectronicAddress;
+
+                this.insertFromLocation(electronicAddress.Location);
+                break;
+
+            default:
+                // DirPartyTable or one of its child tables
+                if (_sender is DirPartyTable)
+                {
+                    this.insertFromParty(_sender.RecId);
+                }
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>insertFromLocation</Name>
+				<Source><![CDATA[
+    public void insertFromLocation(LogisticsLocationRecId _location)
+    {
+        DirPartyLocation  partyLocation;
+        LogisticsLocation location;
+
+        while select Party from partyLocation
+            where partyLocation.Location == _location
+        {
+            this.insertFromParty(partyLocation.Party);
+        }
+
+        // A contact of an address: its location has the location of the address as parent
+        select firstonly ParentLocation from location
+            where location.RecId == _location;
+
+        if (location.ParentLocation)
+        {
+            this.insertFromLocation(location.ParentLocation);
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>insertFromParty</Name>
+				<Source><![CDATA[
+    public void insertFromParty(DirPartyRecId _party)
+    {
+        CustTable custTable;
+
+        while select custTable
+            where custTable.Party == _party
+        {
+            this.insertFromCustTable(custTable);
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>insertFromCustTable</Name>
+				<Source><![CDATA[
+    public boolean insertFromCustTable(CustTable _custTable)
+    {
+        boolean res;
+
+        if (_custTable.RecId &&
+            this.isMessageTypeEnabled() &&
+            ! DEVIntegExportDocumentLog::sentRecordExists(_custTable, messageTypeTableOutbound.ClassName))  //already marked to send
+        {
+            this.createLogFromCommon(_custTable, _custTable.AccountNum);
+            res = true;
+        }
+
+        return res;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>exportAllData</Name>
+				<Source><![CDATA[
+    public void exportAllData()
+    {
+        Query       query = new Query();
+        CustTable   custTable;
+        int         processedCounter, insertCounter;
+
+        query.addDataSource(tableNum(CustTable));
+
+        QueryRun queryRun = new QueryRun(query);
+
+        if (queryRun.prompt())
+        {
+            while (queryRun.next())
+            {
+                custTable = queryRun.get(tableNum(CustTable));
+                if (this.insertFromCustTable(custTable))
+                {
+                    insertCounter++;
+                }
+                processedCounter++;
+            }
+            info(strfmt("%1 record(s) processed, %2 marked to export", processedCounter, insertCounter));
+        }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customerJson</Name>
+				<Source><![CDATA[
+    public str customerJson(CustTable _custTable)
+    {
+        DEVIntegJsonWriter          writer = DEVIntegJsonWriter::construct();
+        DirPartyLocation            partyLocation;
+        LogisticsLocation           location;
+        LogisticsPostalAddress      postalAddress;
+        LogisticsElectronicAddress  electronicAddress;
+
+        writer.writeStartObject();
+        writer.writePropertyString('company', _custTable.DataAreaId);
+        writer.writePropertyString('accountNum', _custTable.AccountNum);
+        writer.writePropertyString('name', _custTable.name());
+        writer.writePropertyString('custGroup', _custTable.CustGroup);
+        writer.writePropertyString('currency', _custTable.Currency);
+        writer.writePropertyString('paymTermId', _custTable.PaymTermId);
+        writer.writePropertyString('blocked', enum2Symbol(enumNum(CustVendorBlocked), enum2int(_custTable.Blocked)));
+
+        writer.writeStartArray('addresses');
+        while select IsPrimary from partyLocation
+            where partyLocation.Party           == _custTable.Party
+               && partyLocation.IsPostalAddress == NoYes::Yes
+            join Description from location
+                where location.RecId == partyLocation.Location
+            join postalAddress
+                where postalAddress.Location == location.RecId
+        {
+            writer.writeStartObject();
+            writer.writePropertyString('description', location.Description);
+            writer.writePropertyBool('isPrimary', partyLocation.IsPrimary == NoYes::Yes);
+            writer.writePropertyString('street', postalAddress.Street);
+            writer.writePropertyString('city', postalAddress.City);
+            writer.writePropertyString('state', postalAddress.State);
+            writer.writePropertyString('zipCode', postalAddress.ZipCode);
+            writer.writePropertyString('countryRegionId', postalAddress.CountryRegionId);
+            writer.writeEndObject();
+        }
+        writer.writeEndArray();
+
+        writer.writeStartArray('contacts');
+        while select Party from partyLocation
+            where partyLocation.Party           == _custTable.Party
+               && partyLocation.IsPostalAddress == NoYes::No
+            join electronicAddress
+                where electronicAddress.Location == partyLocation.Location
+        {
+            writer.writeStartObject();
+            writer.writePropertyString('type', enum2Symbol(enumNum(LogisticsElectronicAddressMethodType), enum2int(electronicAddress.Type)));
+            writer.writePropertyString('description', electronicAddress.Description);
+            writer.writePropertyString('locator', electronicAddress.Locator);
+            writer.writePropertyBool('isPrimary', electronicAddress.IsPrimary == NoYes::Yes);
+            writer.writeEndObject();
+        }
+        writer.writeEndArray();
+
+        writer.writeEndObject();
+
+        return writer.getJsonString();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>findCustomer</Name>
+				<Source><![CDATA[
+    private CustTable findCustomer(DEVIntegExportDocumentLog _exportDocumentLog)
+    {
+        CustTable custTable = CustTable::findRecId(_exportDocumentLog.RefRecId);
+
+        if (! custTable.RecId)
+        {
+            throw error(strFmt("Customer %1 doesn't exist anymore", _exportDocumentLog.DocumentId));
+        }
+
+        return custTable;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>exportFileMessage</Name>
+				<Source><![CDATA[
+    public void exportFileMessage(DEVIntegExportDocumentLog    _exportDocumentLog, DEVIntegMessagesLoadBaseType     _loadFileStorageCache)
+    {
+        CustTable               custTable = this.findCustomer(_exportDocumentLog);
+        str                     json = this.customerJson(custTable);
+        System.Byte[]           jsonBytes = System.Text.Encoding::get_UTF8().GetBytes(json);
+        System.IO.MemoryStream  stream = new System.IO.MemoryStream(jsonBytes);
+        Filename                fileName = _exportDocumentLog.generateFileName([custTable.AccountNum], strFmt('Customer_%1.json', custTable.AccountNum));
+
+        this.logIncNumberOfRecords();
+
+        this.sendMessageFileStorageCache(_exportDocumentLog, _loadFileStorageCache, fileName, stream);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>exportServiceBusMessage</Name>
+				<Source><![CDATA[
+    public void exportServiceBusMessage(DEVIntegExportDocumentLog    _exportDocumentLog, DEVIntegMessagesLoadAzureServiceBus     loadAzureServiceBusCache)
+    {
+        CustTable   custTable = this.findCustomer(_exportDocumentLog);
+        str         json = this.customerJson(custTable);
+
+        this.logIncNumberOfRecords();
+
+        this.sendMessageServiceBusCache(_exportDocumentLog, loadAzureServiceBusCache, json, custTable.AccountNum);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>viewDocumentButtonClicked</Name>
+				<Source><![CDATA[
+    public void viewDocumentButtonClicked(DEVIntegExportDocumentLog _exportDocumentLog)
+    {
+        FormUtility::openMenuItemForm(menuItemDisplayStr(CustTable), CustTable::findRecId(_exportDocumentLog.RefRecId), this);
+    }
+
+]]></Source>
+			</Method>
+		</Methods>
+	</SourceCode>
+</AxClass>

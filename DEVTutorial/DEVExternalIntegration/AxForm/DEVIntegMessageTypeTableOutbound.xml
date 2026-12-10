@@ -82,12 +82,14 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
             DEVIntegMessageTypeTableOutbound.queryIsEnabled());
 
         ManualTestFormButton.visible(false);
+        CustomScriptTabPage.visible(false);
         if (DEVIntegMessageTypeTableOutbound.IsFullExport == DEVIntegOutboundExportType::DocumentsOnEvents)
         {
             DEVIntegExportMessageBase  integExportMessageBase  =  DEVIntegMessageTypeTableOutbound.getActionClass();
             if (integExportMessageBase)
             {
                 integExportMessageBase.setManualTestButton(ManualTestFormButton);
+                CustomScriptTabPage.visible(integExportMessageBase.customScriptSupported());
             }
         }
         DEVIntegExportDocumentLogButton.visible(DEVIntegMessageTypeTableOutbound.IsFullExport == DEVIntegOutboundExportType::DocumentsOnEvents);
@@ -347,6 +349,121 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
 					</Method>
 				</Methods>
 			</Control>
+			<Control>
+				<Name>CustomScriptNewVersionButton</Name>
+				<Type>Button</Type>
+				<Methods>
+					<Method>
+						<Name>clicked</Name>
+						<Source><![CDATA[
+        public void clicked()
+        {
+            super();
+
+            if (!DEVIntegMessageTypeTableOutbound.RecId)
+            {
+                throw error("Save the message type before you create a script version.");
+            }
+
+            Dialog      dialog = new Dialog("New script version");
+            DialogField commentField = dialog.addField(extendedTypeStr(Description255), "Comment", "What this version changes");
+            DialogField defaultField = dialog.addFieldValue(extendedTypeStr(NoYesId), DEVIntegCustomScriptVersion.RecId ? NoYes::No : NoYes::Yes,
+                "Start from the default", "Yes: the script that the class gives. No: a copy of the selected version.");
+
+            defaultField.enabled(DEVIntegCustomScriptVersion.RecId != 0);
+
+            if (dialog.run())
+            {
+                DEVIntegCustomScriptVersion newVersion = DEVIntegCustomScriptVersion::createVersion(DEVIntegMessageTypeTableOutbound.MessageTypeIdOutbound, '', commentField.value(),
+                    defaultField.value() == NoYes::Yes ? 0 : DEVIntegCustomScriptVersion.RecId);
+
+                DEVIntegCustomScriptVersion_ds.research(false);
+                DEVIntegCustomScriptVersion_ds.positionToRecord(newVersion);
+            }
+        }
+
+]]></Source>
+					</Method>
+				</Methods>
+			</Control>
+			<Control>
+				<Name>CustomScriptSetActiveButton</Name>
+				<Type>Button</Type>
+				<Methods>
+					<Method>
+						<Name>clicked</Name>
+						<Source><![CDATA[
+        public void clicked()
+        {
+            super();
+
+            DEVIntegCustomScriptVersion.setActive();
+            info(strFmt("Version %1 is active.", DEVIntegCustomScriptVersion.VersionNum));
+
+            DEVIntegCustomScriptVersion_ds.research(true);
+        }
+
+]]></Source>
+					</Method>
+				</Methods>
+			</Control>
+			<Control>
+				<Name>CustomScriptValidateButton</Name>
+				<Type>Button</Type>
+				<Methods>
+					<Method>
+						<Name>clicked</Name>
+						<Source><![CDATA[
+        public void clicked()
+        {
+            super();
+
+            if (DEVIntegCustomScriptVersion.validateScript())
+            {
+                info(strFmt("The script of version %1 has no errors.", DEVIntegCustomScriptVersion.VersionNum));
+            }
+        }
+
+]]></Source>
+					</Method>
+				</Methods>
+			</Control>
+			<Control>
+				<Name>CustomScriptTestButton</Name>
+				<Type>Button</Type>
+				<Methods>
+					<Method>
+						<Name>clicked</Name>
+						<Source><![CDATA[
+        public void clicked()
+        {
+            super();
+
+            if (!DEVIntegCustomScriptVersion.validateScript())
+            {
+                return;
+            }
+
+            str         includedTables = strRem(DEVIntegMessageTypeTableOutbound.ScriptIncludedTables, ' ');
+            int         commaPos = strFind(includedTables, ',', 1, strLen(includedTables));
+            Dialog      dialog = new Dialog("Test the script on a record");
+            DialogField tableField = dialog.addFieldValue(extendedTypeStr(TableName), commaPos ? subStr(includedTables, 1, commaPos - 1) : includedTables,
+                "Table", "The table of the record that the script gets");
+            DialogField recIdField = dialog.addFieldValue(extendedTypeStr(RefRecId), 0,
+                "Record id", "The RecId of the record. 0: the first record of the table.");
+
+            dialog.addText("The script runs as for an update of the record. What it writes is rolled back.");
+
+            if (dialog.run())
+            {
+                DEVIntegCustomScriptVersion.testOutbound(tableField.value(), recIdField.value());
+            }
+        }
+
+]]></Source>
+					</Method>
+				</Methods>
+			</Control>
 		</DataControls>
 		<Members xmlns="" />
 	</SourceCode>
@@ -443,6 +560,12 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
 					<DataField>RecId</DataField>
 				</AxFormDataSourceField>
 				<AxFormDataSourceField>
+					<DataField>ScriptExcludedTables</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>ScriptIncludedTables</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
 					<DataField>ServiceBusQueueName</DataField>
 				</AxFormDataSourceField>
 				<AxFormDataSourceField>
@@ -462,6 +585,63 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
 				</AxFormDataSourceField>
 			</Fields>
 			<ReferencedDataSources />
+			<DataSourceLinks />
+			<DerivedDataSources />
+		</AxFormDataSource>
+		<AxFormDataSource xmlns="">
+			<Name>DEVIntegCustomScriptVersion</Name>
+			<Table>DEVIntegCustomScriptVersion</Table>
+			<Fields>
+				<AxFormDataSourceField>
+					<DataField>Comment</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>CreatedBy</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>CreatedDateTime</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>IsActive</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>MessageTypeIdOutbound</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>MessageTypeServiceId</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>ModifiedBy</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>ModifiedDateTime</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>Partition</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>RecId</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>ScriptModifiedBy</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>ScriptModifiedDateTime</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>ScriptText</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>TableId</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>VersionNum</DataField>
+				</AxFormDataSourceField>
+			</Fields>
+			<ReferencedDataSources />
+			<JoinSource>DEVIntegMessageTypeTableOutbound</JoinSource>
+			<AllowCreate>No</AllowCreate>
+			<InsertIfEmpty>No</InsertIfEmpty>
 			<DataSourceLinks />
 			<DerivedDataSources />
 		</AxFormDataSource>
@@ -1235,6 +1415,196 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
 						</Controls>
 						<ColumnsMode>Fill</ColumnsMode>
 						<Caption>Setup</Caption>
+					</AxFormControl>
+					<AxFormControl xmlns=""
+						i:type="AxFormTabPageControl">
+						<Name>CustomScriptTabPage</Name>
+						<AutoDeclaration>Yes</AutoDeclaration>
+						<Pattern>Custom</Pattern>
+						<Type>TabPage</Type>
+						<WidthMode>SizeToAvailable</WidthMode>
+						<FormControlExtension
+							i:nil="true" />
+						<Controls>
+							<AxFormControl xmlns=""
+								i:type="AxFormGroupControl">
+								<Name>CustomScriptTablesGroup</Name>
+								<Type>Group</Type>
+								<WidthMode>SizeToAvailable</WidthMode>
+								<FormControlExtension
+									i:nil="true" />
+								<Controls>
+									<AxFormControl xmlns=""
+										i:type="AxFormStringControl">
+										<Name>CustomScript_IncludedTables</Name>
+										<Type>String</Type>
+										<WidthMode>SizeToAvailable</WidthMode>
+										<FormControlExtension
+											i:nil="true" />
+										<DataField>ScriptIncludedTables</DataField>
+										<DataSource>DEVIntegMessageTypeTableOutbound</DataSource>
+									</AxFormControl>
+									<AxFormControl xmlns=""
+										i:type="AxFormStringControl">
+										<Name>CustomScript_ExcludedTables</Name>
+										<Type>String</Type>
+										<WidthMode>SizeToAvailable</WidthMode>
+										<FormControlExtension
+											i:nil="true" />
+										<DataField>ScriptExcludedTables</DataField>
+										<DataSource>DEVIntegMessageTypeTableOutbound</DataSource>
+									</AxFormControl>
+								</Controls>
+								<DataSource>DEVIntegMessageTypeTableOutbound</DataSource>
+							</AxFormControl>
+							<AxFormControl xmlns=""
+								i:type="AxFormActionPaneControl">
+								<Name>CustomScriptActionPane</Name>
+								<Type>ActionPane</Type>
+								<FormControlExtension
+									i:nil="true" />
+								<Controls>
+									<AxFormControl xmlns=""
+										i:type="AxFormButtonGroupControl">
+										<Name>CustomScriptButtonGroup</Name>
+										<Type>ButtonGroup</Type>
+										<FormControlExtension
+											i:nil="true" />
+										<Controls>
+											<AxFormControl xmlns=""
+												i:type="AxFormButtonControl">
+												<Name>CustomScriptNewVersionButton</Name>
+												<HelpText>Create a script version from the selected one or from the default of the class</HelpText>
+												<Type>Button</Type>
+												<FormControlExtension
+													i:nil="true" />
+												<Text>New version</Text>
+											</AxFormControl>
+											<AxFormControl xmlns=""
+												i:type="AxFormButtonControl">
+												<Name>CustomScriptSetActiveButton</Name>
+												<HelpText>Validate the selected script version and make it the one that runs</HelpText>
+												<Type>Button</Type>
+												<FormControlExtension
+													i:nil="true" />
+												<NeedsRecord>Yes</NeedsRecord>
+												<Text>Set active</Text>
+											</AxFormControl>
+											<AxFormControl xmlns=""
+												i:type="AxFormButtonControl">
+												<Name>CustomScriptValidateButton</Name>
+												<HelpText>Check the script of the selected version for errors</HelpText>
+												<Type>Button</Type>
+												<FormControlExtension
+													i:nil="true" />
+												<NeedsRecord>Yes</NeedsRecord>
+												<Text>Validate</Text>
+											</AxFormControl>
+											<AxFormControl xmlns=""
+												i:type="AxFormButtonControl">
+												<Name>CustomScriptTestButton</Name>
+												<HelpText>Run the script of the selected version on a record</HelpText>
+												<Type>Button</Type>
+												<FormControlExtension
+													i:nil="true" />
+												<NeedsRecord>Yes</NeedsRecord>
+												<Text>Test</Text>
+											</AxFormControl>
+											<AxFormControl xmlns=""
+												i:type="AxFormCommandButtonControl">
+												<Name>CustomScriptDeleteButton</Name>
+												<Type>CommandButton</Type>
+												<FormControlExtension
+													i:nil="true" />
+												<Command>DeleteRecord</Command>
+												<NeedsRecord>Yes</NeedsRecord>
+												<SaveRecord>No</SaveRecord>
+												<Text>Delete</Text>
+											</AxFormControl>
+										</Controls>
+										<DataSource>DEVIntegCustomScriptVersion</DataSource>
+									</AxFormControl>
+								</Controls>
+								<DataSource>DEVIntegCustomScriptVersion</DataSource>
+								<Style>Strip</Style>
+							</AxFormControl>
+							<AxFormControl xmlns=""
+								i:type="AxFormGridControl">
+								<Name>CustomScriptGrid</Name>
+								<Type>Grid</Type>
+								<WidthMode>SizeToAvailable</WidthMode>
+								<FormControlExtension
+									i:nil="true" />
+								<Controls>
+									<AxFormControl xmlns=""
+										i:type="AxFormIntegerControl">
+										<Name>CustomScriptGrid_VersionNum</Name>
+										<Type>Integer</Type>
+										<FormControlExtension
+											i:nil="true" />
+										<DataField>VersionNum</DataField>
+										<DataSource>DEVIntegCustomScriptVersion</DataSource>
+									</AxFormControl>
+									<AxFormControl xmlns=""
+										i:type="AxFormCheckBoxControl">
+										<Name>CustomScriptGrid_IsActive</Name>
+										<Type>CheckBox</Type>
+										<FormControlExtension
+											i:nil="true" />
+										<DataField>IsActive</DataField>
+										<DataSource>DEVIntegCustomScriptVersion</DataSource>
+									</AxFormControl>
+									<AxFormControl xmlns=""
+										i:type="AxFormStringControl">
+										<Name>CustomScriptGrid_Comment</Name>
+										<Type>String</Type>
+										<FormControlExtension
+											i:nil="true" />
+										<DataField>Comment</DataField>
+										<DataSource>DEVIntegCustomScriptVersion</DataSource>
+									</AxFormControl>
+									<AxFormControl xmlns=""
+										i:type="AxFormDateTimeControl">
+										<Name>CustomScriptGrid_ScriptModifiedDateTime</Name>
+										<Type>DateTime</Type>
+										<FormControlExtension
+											i:nil="true" />
+										<DataField>ScriptModifiedDateTime</DataField>
+										<DataSource>DEVIntegCustomScriptVersion</DataSource>
+									</AxFormControl>
+									<AxFormControl xmlns=""
+										i:type="AxFormStringControl">
+										<Name>CustomScriptGrid_ScriptModifiedBy</Name>
+										<Type>String</Type>
+										<FormControlExtension
+											i:nil="true" />
+										<DataField>ScriptModifiedBy</DataField>
+										<DataSource>DEVIntegCustomScriptVersion</DataSource>
+									</AxFormControl>
+								</Controls>
+								<DataSource>DEVIntegCustomScriptVersion</DataSource>
+								<MultiSelect>No</MultiSelect>
+								<ShowRowLabels>No</ShowRowLabels>
+								<Style>Tabular</Style>
+								<VisibleRows>4</VisibleRows>
+								<VisibleRowsMode>Fixed</VisibleRowsMode>
+							</AxFormControl>
+							<AxFormControl xmlns=""
+								i:type="AxFormStringControl">
+								<Name>CustomScript_ScriptText</Name>
+								<Type>String</Type>
+								<WidthMode>SizeToAvailable</WidthMode>
+								<FormControlExtension
+									i:nil="true" />
+								<DataField>ScriptText</DataField>
+								<DataSource>DEVIntegCustomScriptVersion</DataSource>
+								<DisplayHeight>25</DisplayHeight>
+								<DisplayHeightMode>Fixed</DisplayHeightMode>
+								<MultiLine>Yes</MultiLine>
+							</AxFormControl>
+						</Controls>
+						<Caption>Custom script</Caption>
+						<DataSource>DEVIntegCustomScriptVersion</DataSource>
 					</AxFormControl>
 				</Controls>
 				<Style>FastTabs</Style>

@@ -6,6 +6,7 @@
 class DEVIntegExportMessageBase
 {
     DEVIntegMessageTypeTableOutbound messageTypeTableOutbound;
+    str                              activeScriptText;
 
     DEVIntegExportRecordList         integExportRecordList;
 
@@ -111,7 +112,7 @@ class DEVIntegExportMessageBase
 				<Source><![CDATA[
     public void new()
     {
-        this.parmMessageTypeTableOutbound(DEVIntegMessageTypeTableOutbound::findEnabled(this.exportClassName()));
+        [messageTypeTableOutbound, activeScriptText] = DEVIntegMessageTypeTableOutbound::findEnabledCached(this.exportClassName());
     }
 
 ]]></Source>
@@ -327,6 +328,61 @@ class DEVIntegExportMessageBase
         {
             processResults.parmMessageBodyStr(_fileName);
         }
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customScriptEngine</Name>
+				<Source><![CDATA[
+    public DEVIntegCustomScriptBase customScriptEngine()
+    {
+        return null;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customScriptSupported</Name>
+				<Source><![CDATA[
+    public boolean customScriptSupported()
+    {
+        return this.customScriptEngine() != null;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customScriptDefault</Name>
+				<Source><![CDATA[
+    // A script with: boolean isExportRequired(Common _sender, DataEventType _eventType)
+    public str customScriptDefault()
+    {
+        return '';
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>isExportRequiredByScript</Name>
+				<Source><![CDATA[
+    public boolean isExportRequiredByScript(Common _sender, DataEventType _eventType)
+    {
+        boolean res;
+
+        if (this.isMessageTypeEnabled() && messageTypeTableOutbound.isCustomScriptTable(_sender.TableId))
+        {
+            str scriptText = activeScriptText ? activeScriptText : this.customScriptDefault();
+
+            res = true;
+
+            if (scriptText)
+            {
+                res = this.customScriptEngine().callOutbound(scriptText, _sender, _eventType);
+            }
+        }
+
+        return res;
     }
 
 ]]></Source>

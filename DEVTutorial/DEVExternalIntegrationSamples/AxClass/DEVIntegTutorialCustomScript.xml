@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AxClass xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+	<Name>DEVIntegTutorialCustomScript</Name>
+	<SourceCode>
+		<Declaration><![CDATA[
+// The only class that names the X++ interpreter (MXTXppCoreScript, model MXppTools)
+public class DEVIntegTutorialCustomScript extends DEVIntegCustomScriptBase
+{
+    // Optional, for the test form: str sampleParameters()
+    public const str FunctionServiceSample = 'sampleParameters';
+
+}
+]]></Declaration>
+		<Methods>
+			<Method>
+				<Name>validate</Name>
+				<Source><![CDATA[
+    public boolean validate(str _scriptText, str _function)
+    {
+        return MXTXppCoreScript::newFromSource(_scriptText).validate(_function);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>callOutbound</Name>
+				<Source><![CDATA[
+    public boolean callOutbound(str _scriptText, Common _sender, DataEventType _eventType)
+    {
+        boolean ret = MXTXppCoreScript::callFromSource(_scriptText, DEVIntegCustomScriptBase::FunctionOutbound, _sender, _eventType);
+
+        return ret;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>callService</Name>
+				<Source><![CDATA[
+    public void callService(
+        str                                   _scriptText,
+        DEVIntegServiceExportBase             _service,
+        DEVIntegJObject                       _request,
+        DEVIntegServiceExportResponseContract _response)
+    {
+        MXTXppCoreScript::callFromSource(_scriptText, DEVIntegCustomScriptBase::FunctionService, _service, _request, _response);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>callServiceSample</Name>
+				<Source><![CDATA[
+    public str callServiceSample(str _scriptText)
+    {
+        str ret;
+
+        if (_scriptText)
+        {
+            MXTXppCoreScript script = MXTXppCoreScript::newFromSource(_scriptText);
+
+            if (script.isValid() && script.hasFunction(FunctionServiceSample))
+            {
+                ret = script.call(FunctionServiceSample);
+            }
+        }
+
+        return ret;
+    }
+
+]]></Source>
+			</Method>
+		</Methods>
+	</SourceCode>
+</AxClass>
