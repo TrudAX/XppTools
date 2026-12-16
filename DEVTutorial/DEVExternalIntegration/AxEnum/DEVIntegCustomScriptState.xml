@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AxEnum xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+	<Name>DEVIntegCustomScriptState</Name>
+	<Help>State of a script version</Help>
+	<Label>State</Label>
+	<EnumValues>
+		<AxEnumValue>
+			<Name>Draft</Name>
+			<Label>Draft</Label>
+		</AxEnumValue>
+		<AxEnumValue>
+			<Name>ActiveTesting</Name>
+			<Label>Active-Testing</Label>
+			<Value>1</Value>
+		</AxEnumValue>
+		<AxEnumValue>
+			<Name>Active</Name>
+			<Label>Active</Label>
+			<Value>2</Value>
+		</AxEnumValue>
+		<AxEnumValue>
+			<Name>Archived</Name>
+			<Label>Archived</Label>
+			<Value>3</Value>
+		</AxEnumValue>
+	</EnumValues>
+</AxEnum>

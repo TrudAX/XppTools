@@ -112,7 +112,7 @@ class DEVIntegExportMessageBase
 				<Source><![CDATA[
     public void new()
     {
-        [messageTypeTableOutbound, activeScriptText] = DEVIntegMessageTypeTableOutbound::findEnabledCached(this.exportClassName());
+        [messageTypeTableOutbound, activeScriptText] = DEVIntegMessageTypeTableOutbound::findEnabledCached(this);
     }
 
 ]]></Source>
@@ -359,6 +359,33 @@ class DEVIntegExportMessageBase
     public str customScriptDefault()
     {
         return '';
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customScriptVersion</Name>
+				<Source><![CDATA[
+    // Raise the number with every change of customScriptDefault: a version with Auto update is replaced when it is higher
+    public int customScriptVersion()
+    {
+        return 0;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customScriptAllowedMethods</Name>
+				<Source><![CDATA[
+    // What a script can call. A class adds its own methods: return super() + ',CustTable::find,name';
+    // A method of a record is written without its table and counts for every table
+    public str customScriptAllowedMethods()
+    {
+        return 'orig,tableNum,tableStr,fieldNum,fieldStr,enumNum,enumStr,tableId2Name,fieldId2Name'
+            + ',info,strFmt,strLen,subStr,strScan,strFind,strUpr,strLwr,strLTrim,strRTrim,strRem,strReplace,strStartsWith,strEndsWith'
+            + ',int2Str,int642Str,num2Str,enum2Str,any2Str,str2Int,str2Int64,str2Num,any2Int,any2Int64,any2Real,any2Enum'
+            + ',abs,min,max,round,trunc,conPeek,conLen,conFind,curExt,curUserId'
+            + ',mkDate,year,mthOfYr,dayOfMth,dateNull,maxDate,DateTimeUtil::utcNow,DateTimeUtil::date,DateTimeUtil::addDays';
     }
 
 ]]></Source>

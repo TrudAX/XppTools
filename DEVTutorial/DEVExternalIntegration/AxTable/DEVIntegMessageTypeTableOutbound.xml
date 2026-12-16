@@ -55,11 +55,12 @@ public class DEVIntegMessageTypeTableOutbound extends common
     // The enabled message type of a class and its active script text: every table event of an export class asks for them.
     // Cleared when a message type or a script version changes. An entry is also read again after CacheSeconds,
     // for another AOS and for a change that was rolled back.
-    public static container findEnabledCached(Name _className)
+    public static container findEnabledCached(DEVIntegExportMessageBase _exportClass)
     {
         const int            CacheSeconds = 60;
+        Name                 exportClassName = _exportClass.exportClassName();
         SysGlobalObjectCache cache = classFactory.globalObjectCache();
-        container            ret = cache.find(tableStr(DEVIntegMessageTypeTableOutbound), [_className]);
+        container            ret = cache.find(tableStr(DEVIntegMessageTypeTableOutbound), [exportClassName]);
         utcdatetime          loadedAt;
 
         if (ret != conNull())
@@ -69,11 +70,16 @@ public class DEVIntegMessageTypeTableOutbound extends common
 
         if (ret == conNull() || DateTimeUtil::getDifference(DateTimeUtil::utcNow(), loadedAt) > CacheSeconds)
         {
-            DEVIntegMessageTypeTableOutbound messageType = DEVIntegMessageTypeTableOutbound::findEnabled(_className);
+            DEVIntegMessageTypeTableOutbound messageType = DEVIntegMessageTypeTableOutbound::findEnabled(exportClassName);
             DEVIntegCustomScriptVersion      scriptVersion = DEVIntegCustomScriptVersion::findActive(messageType.MessageTypeIdOutbound, '');
 
+            if (scriptVersion.isClassNewer(_exportClass))
+            {
+                scriptVersion = scriptVersion.updateFromClass(_exportClass);
+            }
+
             ret = [messageType, scriptVersion.ScriptText, DateTimeUtil::utcNow()];
-            cache.insert(tableStr(DEVIntegMessageTypeTableOutbound), [_className], ret);
+            cache.insert(tableStr(DEVIntegMessageTypeTableOutbound), [exportClassName], ret);
         }
 
         return ret;

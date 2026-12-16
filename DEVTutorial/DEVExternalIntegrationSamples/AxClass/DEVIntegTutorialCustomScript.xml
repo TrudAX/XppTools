@@ -3,9 +3,19 @@
 	<Name>DEVIntegTutorialCustomScript</Name>
 	<SourceCode>
 		<Declaration><![CDATA[
+using XppInterpreter;
+
 // The only class that names the X++ interpreter (MXTXppCoreScript, model MXppTools)
 public class DEVIntegTutorialCustomScript extends DEVIntegCustomScriptBase
 {
+    // The keywords and operators of a script that only reads data. Any other one is refused
+    const str AllowedWords = ',if,else,switch,case,default,while,do,for,break,continue,return,true,false,null,is,as,const,var,void,div,mod'
+        + ',int,int64,str,real,date,utcdatetime,timeofday,container,anytype'
+        + ',select,from,where,exists,notExists,join,outer,on,order,group,by,asc,desc,index,in,like,sum,avg,count,minOf,maxOf'
+        + ',firstFast,firstOnly,firstOnly10,firstOnly100,firstOnly1000,forceLiterals,forceNestedLoop,forceSelectOrder,forcePlaceHolders'
+        + ',noFetch,reverse,validTimeState,crossCompany'
+        + ',&&,||,==,!=,<=,>=,+=,-=,++,<<,>>,::,';
+
     // Optional, for the test form: str sampleParameters()
     public const str FunctionServiceSample = 'sampleParameters';
 
@@ -15,9 +25,191 @@ public class DEVIntegTutorialCustomScript extends DEVIntegCustomScriptBase
 			<Method>
 				<Name>validate</Name>
 				<Source><![CDATA[
-    public boolean validate(str _scriptText, str _function)
+    public boolean validate(str _scriptText, str _function, str _allowedMethods = '')
     {
-        return MXTXppCoreScript::newFromSource(_scriptText).validate(_function);
+        boolean ret = MXTXppCoreScript::newFromSource(_scriptText).validate(_function);
+
+        if (ret && _allowedMethods)
+        {
+            ret = this.validateAllowed(_scriptText, _allowedMethods) && this.validateSelectVariables(_scriptText);
+        }
+
+        return ret;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>validateAllowed</Name>
+				<Source><![CDATA[
+    // Reads the script word by word. It has no syntax errors here
+    private boolean validateAllowed(str _scriptText, str _allowedMethods)
+    {
+        boolean ret = true;
+
+        if (strFind(_scriptText, '#', 1, strLen(_scriptText)))
+        {
+            return checkFailed("The script can't contain the character '#': macros are not allowed.");
+        }
+
+        MXTXppCoreScript  script = MXTXppCoreScript::newFromSource(_scriptText);
+        str               allowedMethods = ',' + strRem(_allowedMethods, ' ') + ',';
+        Lexer.XppLexer    lexer = new Lexer.XppLexer(_scriptText);
+        Lexer.IScanResult current = lexer.GetNextToken();
+        Lexer.TType       previousType, beforePreviousType;
+        str               previousWord, beforePreviousWord;
+
+        while (current.Token.TokenType != Lexer.TType::EOF)
+        {
+            Lexer.TType tokenType = current.Token.TokenType;
+            Lexer.TType nextType = lexer.Peek(0).Token.TokenType;
+            boolean     isMember = previousType == Lexer.TType::Dot || previousType == Lexer.TType::StaticDoubleDot;
+            str         word = '';
+            str         errorText = '';
+
+            if (current.Token is Lexer.Word)
+            {
+                Lexer.Word wordToken = current.Token;
+                word = wordToken.Lexeme;
+            }
+
+            if (word && nextType == Lexer.TType::LeftParenthesis && (isMember || tokenType == Lexer.TType::Id))
+            {
+                str method = previousType == Lexer.TType::StaticDoubleDot ? beforePreviousWord + '::' + word : word;
+
+                if (!strScan(allowedMethods, ',' + method + ',', 1, strLen(allowedMethods)) &&
+                    (isMember || !script.hasFunction(word)))
+                {
+                    errorText = strFmt("the method '%1' is not in the list of allowed methods", method);
+                }
+            }
+            else if (word && !isMember && tokenType != Lexer.TType::Id && !strScan(AllowedWords, ',' + word + ',', 1, strLen(AllowedWords)))
+            {
+                errorText = strFmt("'%1' is not allowed", word);
+            }
+
+            switch (tokenType)
+            {
+                case Lexer.TType::Assign:
+                case Lexer.TType::PlusAssignment:
+                case Lexer.TType::MinusAssignment:
+                case Lexer.TType::MultiplyAssignment:
+                case Lexer.TType::DivideAssignment:
+                case Lexer.TType::Increment:
+                case Lexer.TType::Decrement:
+                    // The record of the caller is passed by reference, so a changed field would be changed for the caller
+                    if (previousType != Lexer.TType::Id || beforePreviousType == Lexer.TType::Dot || beforePreviousType == Lexer.TType::StaticDoubleDot)
+                    {
+                        errorText = "only a variable can be changed, not a field of a record";
+                    }
+                    break;
+            }
+
+            if (errorText)
+            {
+                ret = checkFailed(strFmt("Line %1: %2.", current.Line + 1, errorText));
+            }
+
+            beforePreviousType = previousType;
+            beforePreviousWord = previousWord;
+            previousType       = tokenType;
+            previousWord       = word;
+            current            = lexer.GetNextToken();
+        }
+
+        return ret;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>validateSelectVariables</Name>
+				<Source><![CDATA[
+    // A select into a variable that holds another record changes that record, and the record of the caller is passed by reference.
+    // So a select needs a variable of its own: not a parameter, and never assigned
+    private boolean validateSelectVariables(str _scriptText)
+    {
+        boolean           ret = true;
+        Lexer.XppLexer    lexer = new Lexer.XppLexer(_scriptText);
+        Lexer.IScanResult current = lexer.GetNextToken();
+        Lexer.TType       previousType;
+        str               previousName;
+        Set               assignedNames = new Set(Types::String);
+        Map               selectLines = new Map(Types::String, Types::Integer);
+        boolean           isSelect;
+        int               braces;
+
+        while (current.Token.TokenType != Lexer.TType::EOF)
+        {
+            Lexer.TType tokenType = current.Token.TokenType;
+            Lexer.TType nextType = lexer.Peek(0).Token.TokenType;
+            str         name = '';
+
+            switch (tokenType)
+            {
+                case Lexer.TType::Select:
+                    // (select firstonly CustTable ...).Field has no variable
+                    isSelect = previousType != Lexer.TType::LeftParenthesis;
+                    break;
+
+                case Lexer.TType::Join:
+                    isSelect = true;
+                    break;
+
+                case Lexer.TType::Id:
+                    Lexer.Word wordToken = current.Token;
+                    name = strLwr(wordToken.Lexeme);
+
+                    boolean isBeforeTable = nextType == Lexer.TType::Comma || nextType == Lexer.TType::From || nextType == Lexer.TType::Dot
+                        || nextType == Lexer.TType::LeftParenthesis || nextType == Lexer.TType::RightParenthesis || nextType == Lexer.TType::StaticDoubleDot
+                        || previousType == Lexer.TType::DoubleDot;
+
+                    if (isSelect && !isBeforeTable)
+                    {
+                        selectLines.insert(name, current.Line + 1);
+                        isSelect = false;
+                    }
+                    else if (!braces && previousType == Lexer.TType::Id && (nextType == Lexer.TType::Comma || nextType == Lexer.TType::RightParenthesis))
+                    {
+                        assignedNames.add(name);    // a parameter
+                    }
+                    break;
+
+                case Lexer.TType::Assign:
+                    assignedNames.add(previousName);
+                    break;
+
+                case Lexer.TType::LeftBrace:
+                    braces++;
+                    break;
+
+                case Lexer.TType::RightBrace:
+                    braces--;
+
+                    if (!braces)
+                    {
+                        MapEnumerator selectEnumerator = selectLines.getEnumerator();
+
+                        while (selectEnumerator.moveNext())
+                        {
+                            if (assignedNames.in(selectEnumerator.currentKey()))
+                            {
+                                ret = checkFailed(strFmt("Line %1: the select changes '%2', which holds another record. Use a new variable for the select.",
+                                    selectEnumerator.currentValue(), selectEnumerator.currentKey()));
+                            }
+                        }
+                        assignedNames = new Set(Types::String);
+                        selectLines   = new Map(Types::String, Types::Integer);
+                    }
+                    break;
+            }
+
+            previousType = tokenType;
+            previousName = name;
+            current      = lexer.GetNextToken();
+        }
+
+        return ret;
     }
 
 ]]></Source>

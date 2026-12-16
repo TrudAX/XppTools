@@ -71,6 +71,13 @@ boolean isExportRequired(Common _sender, DataEventType _eventType)
             res = true;
             break;
 
+        case tableNum(DirPartyLocation):
+            // An address that is added to the customer or removed from it
+            DirPartyLocation partyLocation = _sender as DirPartyLocation;
+
+            res = partyLocation.IsPostalAddress == NoYes::Yes;
+            break;
+
         case tableNum(LogisticsElectronicAddress):
             LogisticsElectronicAddress electronicAddress = _sender as LogisticsElectronicAddress;
 
@@ -91,6 +98,26 @@ boolean isExportRequired(Common _sender, DataEventType _eventType)
     return res;
 }
 ';
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customScriptVersion</Name>
+				<Source><![CDATA[
+    public int customScriptVersion()
+    {
+        return 1;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>customScriptAllowedMethods</Name>
+				<Source><![CDATA[
+    public str customScriptAllowedMethods()
+    {
+        return super() + ',CustTable::find,name';
     }
 
 ]]></Source>
@@ -133,12 +160,36 @@ boolean isExportRequired(Common _sender, DataEventType _eventType)
 ]]></Source>
 			</Method>
 			<Method>
-				<Name>DirPartyTable_onUpdated</Name>
+				<Name>DirPartyTable_onUpdating</Name>
 				<Source><![CDATA[
-    [DataEventHandler(tableStr(DirPartyTable), DataEventType::Updated)]
-    public static void DirPartyTable_onUpdated(Common sender, DataEventArgs e)
+    // Updating, not Updated: after the update of a party, orig() has the new values already
+    [DataEventHandler(tableStr(DirPartyTable), DataEventType::Updating)]
+    public static void DirPartyTable_onUpdating(Common sender, DataEventArgs e)
     {
         DEVIntegTutorialExportCustomer::processTableEvent(sender, DataEventType::Updated);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>DirPartyLocation_onInserted</Name>
+				<Source><![CDATA[
+    // The form creates a new address before this link to the party, so the event of the address finds no customer
+    [DataEventHandler(tableStr(DirPartyLocation), DataEventType::Inserted)]
+    public static void DirPartyLocation_onInserted(Common sender, DataEventArgs e)
+    {
+        DEVIntegTutorialExportCustomer::processTableEvent(sender, DataEventType::Inserted);
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>DirPartyLocation_onDeleted</Name>
+				<Source><![CDATA[
+    [DataEventHandler(tableStr(DirPartyLocation), DataEventType::Deleted)]
+    public static void DirPartyLocation_onDeleted(Common sender, DataEventArgs e)
+    {
+        DEVIntegTutorialExportCustomer::processTableEvent(sender, DataEventType::Deleted);
     }
 
 ]]></Source>
@@ -219,6 +270,12 @@ boolean isExportRequired(Common _sender, DataEventType _eventType)
                 LogisticsElectronicAddress electronicAddress = _sender as LogisticsElectronicAddress;
 
                 this.insertFromLocation(electronicAddress.Location);
+                break;
+
+            case tableNum(DirPartyLocation):
+                DirPartyLocation partyLocation = _sender as DirPartyLocation;
+
+                this.insertFromParty(partyLocation.Party);
                 break;
 
             default:
