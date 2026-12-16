@@ -137,7 +137,7 @@ public class DEVIntegTutorialCustomScript extends DEVIntegCustomScriptBase
         Set               assignedNames = new Set(Types::String);
         Map               selectLines = new Map(Types::String, Types::Integer);
         boolean           isSelect;
-        int               braces;
+        int               braces, parentheses;
 
         while (current.Token.TokenType != Lexer.TType::EOF)
         {
@@ -150,19 +150,37 @@ public class DEVIntegTutorialCustomScript extends DEVIntegCustomScriptBase
                 case Lexer.TType::Select:
                     // (select firstonly CustTable ...).Field has no variable
                     isSelect = previousType != Lexer.TType::LeftParenthesis;
+                    parentheses = 0;
                     break;
 
                 case Lexer.TType::Join:
                     isSelect = true;
+                    parentheses = 0;
+                    break;
+
+                case Lexer.TType::CrossCompany:
+                    // An expression here could hide the table of the select
+                    if (nextType == Lexer.TType::DoubleDot &&
+                        (lexer.Peek(1).Token.TokenType != Lexer.TType::Id || lexer.Peek(2).Token.TokenType != Lexer.TType::Id))
+                    {
+                        ret = checkFailed(strFmt("Line %1: the companies of crossCompany must be one variable, followed by the table.", current.Line + 1));
+                    }
+                    break;
+
+                case Lexer.TType::LeftParenthesis:
+                    parentheses++;
+                    break;
+
+                case Lexer.TType::RightParenthesis:
+                    parentheses--;
                     break;
 
                 case Lexer.TType::Id:
                     Lexer.Word wordToken = current.Token;
                     name = strLwr(wordToken.Lexeme);
 
-                    boolean isBeforeTable = nextType == Lexer.TType::Comma || nextType == Lexer.TType::From || nextType == Lexer.TType::Dot
-                        || nextType == Lexer.TType::LeftParenthesis || nextType == Lexer.TType::RightParenthesis || nextType == Lexer.TType::StaticDoubleDot
-                        || previousType == Lexer.TType::DoubleDot;
+                    // A field, the variable of crossCompany, or the dates of validTimeState
+                    boolean isBeforeTable = nextType == Lexer.TType::Comma || nextType == Lexer.TType::From || previousType == Lexer.TType::DoubleDot || parentheses;
 
                     if (isSelect && !isBeforeTable)
                     {
