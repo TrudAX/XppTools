@@ -18,7 +18,8 @@ public class DEVIntegCustomScriptBase
 			<Method>
 				<Name>validate</Name>
 				<Source><![CDATA[
-    public boolean validate(str _scriptText, str _function)
+    // _allowedMethods: the only methods that the script can call, and then it can't change data. Empty: no limit
+    public boolean validate(str _scriptText, str _function, str _allowedMethods = '')
     {
         throw error(Error::missingOverload(funcName()));
     }

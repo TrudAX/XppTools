@@ -42,6 +42,11 @@ public class DEVIntegCustomScriptVersion extends common
             this.setScriptModified();
         }
 
+        if (this.AutoUpdate && !versionOrig.AutoUpdate)
+        {
+            this.SystemMessage = '';
+        }
+
         super();
 
         DEVIntegMessageTypeTableOutbound::flushCache();
@@ -88,7 +93,8 @@ public class DEVIntegCustomScriptVersion extends common
 				<Source><![CDATA[
     public boolean validateWrite()
     {
-        boolean ret;
+        DEVIntegCustomScriptVersion versionOrig = this.orig();
+        boolean                     ret;
 
         ret = super();
 
@@ -97,8 +103,14 @@ public class DEVIntegCustomScriptVersion extends common
             ret = checkFailed("A script version belongs to one outbound message type or to one service message type.");
         }
 
-        // The active version is what runs, so it is never saved with errors
-        if (ret && this.IsActive)
+        if (ret && versionOrig.isLocked() &&
+            DEVIntegCustomScriptVersion::normalizeScriptText(this.ScriptText) != DEVIntegCustomScriptVersion::normalizeScriptText(versionOrig.ScriptText))
+        {
+            ret = checkFailed(strFmt("Version %1 is locked. Create a new version to change the script.", this.VersionNum));
+        }
+
+        // This version runs, so it is never saved with errors
+        if (ret && this.State == DEVIntegCustomScriptState::ActiveTesting)
         {
             ret = this.validateScript();
         }
@@ -117,12 +129,45 @@ public class DEVIntegCustomScriptVersion extends common
 
         ret = super();
 
-        if (ret && this.IsActive)
+        if (ret && this.State != DEVIntegCustomScriptState::Draft)
         {
-            ret = checkFailed("The active version can't be deleted. Set another version active first.");
+            ret = checkFailed("Only a draft can be deleted.");
         }
 
         return ret;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>isLocked</Name>
+				<Source><![CDATA[
+    public boolean isLocked()
+    {
+        return this.State == DEVIntegCustomScriptState::Active || this.State == DEVIntegCustomScriptState::Archived;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>exportClass</Name>
+				<Source><![CDATA[
+    private DEVIntegExportMessageBase exportClass()
+    {
+        return DEVIntegMessageTypeTableOutbound::find(this.MessageTypeIdOutbound).getActionClass();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>matchesSourceCode</Name>
+				<Source><![CDATA[
+    [SysClientCacheDataMethodAttribute(true)]
+    public display NoYesId matchesSourceCode()
+    {
+        str defaultScript = DEVIntegCustomScriptVersion::defaultScript(this.MessageTypeIdOutbound, this.MessageTypeServiceId);
+
+        return DEVIntegCustomScriptVersion::normalizeScriptText(defaultScript) == DEVIntegCustomScriptVersion::normalizeScriptText(this.ScriptText) ? NoYes::Yes : NoYes::No;
     }
 
 ]]></Source>
@@ -136,7 +181,7 @@ public class DEVIntegCustomScriptVersion extends common
 
         if (this.MessageTypeIdOutbound)
         {
-            DEVIntegExportMessageBase exportClass = DEVIntegMessageTypeTableOutbound::find(this.MessageTypeIdOutbound).getActionClass();
+            DEVIntegExportMessageBase exportClass = this.exportClass();
 
             if (exportClass)
             {
@@ -178,12 +223,14 @@ public class DEVIntegCustomScriptVersion extends common
 				<Source><![CDATA[
     public boolean validateScript()
     {
+        DEVIntegExportMessageBase exportClass = this.exportClass();
+
         if (!this.ScriptText)
         {
             return checkFailed("The script text is empty.");
         }
 
-        return this.scriptEngine().validate(this.ScriptText, this.scriptFunctionName());
+        return this.scriptEngine().validate(this.ScriptText, this.scriptFunctionName(), exportClass ? exportClass.customScriptAllowedMethods() : '');
     }
 
 ]]></Source>
@@ -191,9 +238,11 @@ public class DEVIntegCustomScriptVersion extends common
 			<Method>
 				<Name>setActive</Name>
 				<Source><![CDATA[
-    public void setActive()
+    // _lock: Yes gives Active, No gives Active-Testing. A version that is locked already stays locked
+    public void setActive(boolean _lock = true)
     {
         DEVIntegCustomScriptVersion versionUpd;
+        DEVIntegExportMessageBase   exportClass = this.exportClass();
 
         if (!this.validateScript())
         {
@@ -205,18 +254,85 @@ public class DEVIntegCustomScriptVersion extends common
         while select forupdate versionUpd
             where versionUpd.MessageTypeIdOutbound == this.MessageTypeIdOutbound
                && versionUpd.MessageTypeServiceId  == this.MessageTypeServiceId
-               && versionUpd.IsActive              == NoYes::Yes
+               && (versionUpd.State == DEVIntegCustomScriptState::Active || versionUpd.State == DEVIntegCustomScriptState::ActiveTesting)
                && versionUpd.RecId                 != this.RecId
         {
-            versionUpd.IsActive = NoYes::No;
+            versionUpd.State      = versionUpd.isLocked() ? DEVIntegCustomScriptState::Archived : DEVIntegCustomScriptState::Draft;
+            versionUpd.AutoUpdate = NoYes::No;
             versionUpd.update();
         }
 
         versionUpd = DEVIntegCustomScriptVersion::findRecId(this.RecId, true);
-        versionUpd.IsActive = NoYes::Yes;
+        versionUpd.State         = _lock || versionUpd.isLocked() ? DEVIntegCustomScriptState::Active : DEVIntegCustomScriptState::ActiveTesting;
+        versionUpd.ClassVersion  = exportClass ? exportClass.customScriptVersion() : 0;
+        versionUpd.SystemMessage = '';
         versionUpd.update();
 
         ttscommit;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>isClassNewer</Name>
+				<Source><![CDATA[
+    public boolean isClassNewer(DEVIntegExportMessageBase _exportClass)
+    {
+        return this.State == DEVIntegCustomScriptState::Active && this.AutoUpdate && this.ClassVersion < _exportClass.customScriptVersion();
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>updateFromClass</Name>
+				<Source><![CDATA[
+    // The first run after a deployment: the script of the class replaces this version. Returns the version that runs.
+    // It can happen while a user saves a record, so it has a transaction of its own. The table has no optimistic locking:
+    // a session that comes second waits here, and then finds nothing to do
+    public DEVIntegCustomScriptVersion updateFromClass(DEVIntegExportMessageBase _exportClass)
+    {
+        UserConnection              userConnection = new UserConnection();
+        DEVIntegCustomScriptVersion currentVersion;
+        DEVIntegCustomScriptVersion newVersion;
+        int                         infologStart = infologLine();
+
+        currentVersion.setConnection(userConnection);
+        newVersion.setConnection(userConnection);
+
+        userConnection.ttsbegin();
+
+        select firstonly forupdate currentVersion
+            where currentVersion.RecId == this.RecId;
+
+        if (currentVersion.isClassNewer(_exportClass))
+        {
+            newVersion.MessageTypeIdOutbound = currentVersion.MessageTypeIdOutbound;
+            newVersion.ScriptText            = _exportClass.customScriptDefault();
+            newVersion.ClassVersion          = _exportClass.customScriptVersion();
+            newVersion.State                 = DEVIntegCustomScriptState::Active;
+            newVersion.AutoUpdate            = NoYes::Yes;
+            newVersion.Comment               = strFmt("Auto update to class version %1", newVersion.ClassVersion);
+
+            if (_exportClass.customScriptEngine().validate(newVersion.ScriptText, newVersion.scriptFunctionName(), _exportClass.customScriptAllowedMethods()))
+            {
+                newVersion.insert();
+                currentVersion.State      = DEVIntegCustomScriptState::Archived;
+                currentVersion.AutoUpdate = NoYes::No;
+            }
+            else
+            {
+                currentVersion.AutoUpdate    = NoYes::No;
+                currentVersion.SystemMessage = strFmt("Class version %1 was not applied, this version still runs. %2", newVersion.ClassVersion, infolog.text(infologLine()));
+                infolog.clear(infologStart);
+            }
+
+            currentVersion.update();
+        }
+
+        userConnection.ttscommit();
+        userConnection.finalize();
+
+        return DEVIntegCustomScriptVersion::findActive(this.MessageTypeIdOutbound, '');
     }
 
 ]]></Source>
@@ -256,7 +372,7 @@ public class DEVIntegCustomScriptVersion extends common
             select firstonly scriptVersion
                 where scriptVersion.MessageTypeIdOutbound == _messageTypeIdOutbound
                    && scriptVersion.MessageTypeServiceId  == _messageTypeServiceId
-                   && scriptVersion.IsActive              == NoYes::Yes;
+                   && (scriptVersion.State == DEVIntegCustomScriptState::Active || scriptVersion.State == DEVIntegCustomScriptState::ActiveTesting);
         }
 
         return scriptVersion;
@@ -333,6 +449,15 @@ public class DEVIntegCustomScriptVersion extends common
         scriptVersion.Comment               = _comment;
         scriptVersion.ScriptText            = copyFrom.RecId ? copyFrom.ScriptText
                                                              : DEVIntegCustomScriptVersion::defaultScript(_messageTypeIdOutbound, _messageTypeServiceId);
+
+        DEVIntegExportMessageBase exportClass = scriptVersion.exportClass();
+
+        if (exportClass)
+        {
+            // A copy usually has a change that the class doesn't have yet
+            scriptVersion.AutoUpdate   = copyFrom.RecId ? NoYes::No : NoYes::Yes;
+            scriptVersion.ClassVersion = exportClass.customScriptVersion();
+        }
 
         ttsbegin;
 
@@ -413,6 +538,7 @@ public class DEVIntegCustomScriptVersion extends common
 	<CreatedDateTime>Yes</CreatedDateTime>
 	<ModifiedBy>Yes</ModifiedBy>
 	<ModifiedDateTime>Yes</ModifiedDateTime>
+	<OccEnabled>No</OccEnabled>
 	<SaveDataPerCompany>No</SaveDataPerCompany>
 	<DeleteActions />
 	<FieldGroups>
@@ -423,7 +549,7 @@ public class DEVIntegCustomScriptVersion extends common
 					<DataField>VersionNum</DataField>
 				</AxTableFieldGroupField>
 				<AxTableFieldGroupField>
-					<DataField>IsActive</DataField>
+					<DataField>State</DataField>
 				</AxTableFieldGroupField>
 				<AxTableFieldGroupField>
 					<DataField>Comment</DataField>
@@ -455,10 +581,19 @@ public class DEVIntegCustomScriptVersion extends common
 					<DataField>VersionNum</DataField>
 				</AxTableFieldGroupField>
 				<AxTableFieldGroupField>
-					<DataField>IsActive</DataField>
+					<DataField>State</DataField>
 				</AxTableFieldGroupField>
 				<AxTableFieldGroupField>
 					<DataField>Comment</DataField>
+				</AxTableFieldGroupField>
+				<AxTableFieldGroupField>
+					<DataField>AutoUpdate</DataField>
+				</AxTableFieldGroupField>
+				<AxTableFieldGroupField>
+					<DataField>ClassVersion</DataField>
+				</AxTableFieldGroupField>
+				<AxTableFieldGroupField>
+					<DataField>SystemMessage</DataField>
 				</AxTableFieldGroupField>
 				<AxTableFieldGroupField>
 					<DataField>ScriptModifiedDateTime</DataField>
@@ -503,12 +638,35 @@ public class DEVIntegCustomScriptVersion extends common
 		</AxTableField>
 		<AxTableField xmlns=""
 			i:type="AxTableFieldEnum">
-			<Name>IsActive</Name>
+			<Name>State</Name>
 			<AllowEdit>No</AllowEdit>
+			<HelpText>Active and Active-Testing are the states of the version that runs. Use Set active to change it.</HelpText>
+			<EnumType>DEVIntegCustomScriptState</EnumType>
+		</AxTableField>
+		<AxTableField xmlns=""
+			i:type="AxTableFieldEnum">
+			<Name>AutoUpdate</Name>
 			<ExtendedDataType>NoYesId</ExtendedDataType>
-			<HelpText>The version that runs. Use Set active to change it.</HelpText>
-			<Label>Active</Label>
+			<HelpText>After a deployment, replace this version when the class has a script with a higher version</HelpText>
+			<Label>Auto update</Label>
 			<EnumType>NoYes</EnumType>
+		</AxTableField>
+		<AxTableField xmlns=""
+			i:type="AxTableFieldInt">
+			<Name>ClassVersion</Name>
+			<AllowEdit>No</AllowEdit>
+			<ExtendedDataType>Integer</ExtendedDataType>
+			<HelpText>The version of the class script when this version was created or set active</HelpText>
+			<Label>Class version</Label>
+		</AxTableField>
+		<AxTableField xmlns=""
+			i:type="AxTableFieldString">
+			<Name>SystemMessage</Name>
+			<AllowEdit>No</AllowEdit>
+			<ExtendedDataType>Description255</ExtendedDataType>
+			<HelpText>Filled when a new script of the class could not be applied</HelpText>
+			<IgnoreEDTRelation>Yes</IgnoreEDTRelation>
+			<Label>System message</Label>
 		</AxTableField>
 		<AxTableField xmlns=""
 			i:type="AxTableFieldString">

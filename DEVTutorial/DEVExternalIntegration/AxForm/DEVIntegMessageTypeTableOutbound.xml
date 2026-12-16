@@ -90,6 +90,12 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
             {
                 integExportMessageBase.setManualTestButton(ManualTestFormButton);
                 CustomScriptTabPage.visible(integExportMessageBase.customScriptSupported());
+
+                DEVIntegCustomScriptVersion activeVersion = DEVIntegCustomScriptVersion::findActive(DEVIntegMessageTypeTableOutbound.MessageTypeIdOutbound, '');
+                if (activeVersion.SystemMessage)
+                {
+                    warning(strFmt("Custom script, version %1: %2", activeVersion.VersionNum, activeVersion.SystemMessage));
+                }
             }
         }
         DEVIntegExportDocumentLogButton.visible(DEVIntegMessageTypeTableOutbound.IsFullExport == DEVIntegOutboundExportType::DocumentsOnEvents);
@@ -217,6 +223,40 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
 						</Methods>
 					</Field>
 				</Fields>
+			</DataSource>
+			<DataSource>
+				<Name>DEVIntegCustomScriptVersion</Name>
+				<Methods>
+					<Method>
+						<Name>init</Name>
+						<Source><![CDATA[
+        public void init()
+        {
+            super();
+
+            this.query().dataSourceTable(tableNum(DEVIntegCustomScriptVersion)).addSortField(fieldNum(DEVIntegCustomScriptVersion, VersionNum), SortOrder::Descending);
+        }
+
+]]></Source>
+					</Method>
+					<Method>
+						<Name>active</Name>
+						<Source><![CDATA[
+        public int active()
+        {
+            int     ret = super();
+            boolean isEditable = !DEVIntegCustomScriptVersion.isLocked();
+
+            DEVIntegCustomScriptVersion_ds.object(fieldNum(DEVIntegCustomScriptVersion, ScriptText)).allowEdit(isEditable);
+            DEVIntegCustomScriptVersion_ds.object(fieldNum(DEVIntegCustomScriptVersion, Comment)).allowEdit(isEditable);
+
+            return ret;
+        }
+
+]]></Source>
+					</Method>
+				</Methods>
+				<Fields />
 			</DataSource>
 		</DataSources>
 		<DataControls xmlns="">
@@ -368,7 +408,7 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
             Dialog      dialog = new Dialog("New script version");
             DialogField commentField = dialog.addField(extendedTypeStr(Description255), "Comment", "What this version changes");
             DialogField defaultField = dialog.addFieldValue(extendedTypeStr(NoYesId), DEVIntegCustomScriptVersion.RecId ? NoYes::No : NoYes::Yes,
-                "Start from the default", "Yes: the script that the class gives. No: a copy of the selected version.");
+                "Start from source code", "Yes: the script of the class. No: a copy of the selected version.");
 
             defaultField.enabled(DEVIntegCustomScriptVersion.RecId != 0);
 
@@ -397,10 +437,19 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
         {
             super();
 
-            DEVIntegCustomScriptVersion.setActive();
-            info(strFmt("Version %1 is active.", DEVIntegCustomScriptVersion.VersionNum));
+            Dialog      dialog = new Dialog(strFmt("Set version %1 active", DEVIntegCustomScriptVersion.VersionNum));
+            DialogField lockField = dialog.addFieldValue(extendedTypeStr(NoYesId), NoYes::Yes,
+                "Lock the version", "Yes: the script can't be changed any more. No: the version is for testing, and its script can be changed while it runs.");
 
-            DEVIntegCustomScriptVersion_ds.research(true);
+            lockField.enabled(!DEVIntegCustomScriptVersion.isLocked());
+
+            if (dialog.run())
+            {
+                DEVIntegCustomScriptVersion.setActive(lockField.value());
+                DEVIntegCustomScriptVersion_ds.research(true);
+
+                info(strFmt("Version %1 is active.", DEVIntegCustomScriptVersion.VersionNum));
+            }
         }
 
 ]]></Source>
@@ -602,7 +651,16 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
 					<DataField>CreatedDateTime</DataField>
 				</AxFormDataSourceField>
 				<AxFormDataSourceField>
-					<DataField>IsActive</DataField>
+					<DataField>State</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>AutoUpdate</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>ClassVersion</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>SystemMessage</DataField>
 				</AxFormDataSourceField>
 				<AxFormDataSourceField>
 					<DataField>MessageTypeIdOutbound</DataField>
@@ -1420,6 +1478,7 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
 						i:type="AxFormTabPageControl">
 						<Name>CustomScriptTabPage</Name>
 						<AutoDeclaration>Yes</AutoDeclaration>
+						<NeededPermission>Manual</NeededPermission>
 						<Pattern>Custom</Pattern>
 						<Type>TabPage</Type>
 						<WidthMode>SizeToAvailable</WidthMode>
@@ -1474,7 +1533,7 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
 											<AxFormControl xmlns=""
 												i:type="AxFormButtonControl">
 												<Name>CustomScriptNewVersionButton</Name>
-												<HelpText>Create a script version from the selected one or from the default of the class</HelpText>
+												<HelpText>Create a script version from the selected one or from source code</HelpText>
 												<Type>Button</Type>
 												<FormControlExtension
 													i:nil="true" />
@@ -1546,12 +1605,42 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
 										<DataSource>DEVIntegCustomScriptVersion</DataSource>
 									</AxFormControl>
 									<AxFormControl xmlns=""
+										i:type="AxFormComboBoxControl">
+										<Name>CustomScriptGrid_State</Name>
+										<Type>ComboBox</Type>
+										<FormControlExtension
+											i:nil="true" />
+										<DataField>State</DataField>
+										<DataSource>DEVIntegCustomScriptVersion</DataSource>
+										<Items />
+									</AxFormControl>
+									<AxFormControl xmlns=""
 										i:type="AxFormCheckBoxControl">
-										<Name>CustomScriptGrid_IsActive</Name>
+										<Name>CustomScriptGrid_AutoUpdate</Name>
 										<Type>CheckBox</Type>
 										<FormControlExtension
 											i:nil="true" />
-										<DataField>IsActive</DataField>
+										<DataField>AutoUpdate</DataField>
+										<DataSource>DEVIntegCustomScriptVersion</DataSource>
+									</AxFormControl>
+									<AxFormControl xmlns=""
+										i:type="AxFormCheckBoxControl">
+										<Name>CustomScriptGrid_MatchesSourceCode</Name>
+										<HelpText>The script is the same as the one that the class gives</HelpText>
+										<Type>CheckBox</Type>
+										<FormControlExtension
+											i:nil="true" />
+										<DataMethod>matchesSourceCode</DataMethod>
+										<DataSource>DEVIntegCustomScriptVersion</DataSource>
+										<Label>Matches source code</Label>
+									</AxFormControl>
+									<AxFormControl xmlns=""
+										i:type="AxFormIntegerControl">
+										<Name>CustomScriptGrid_ClassVersion</Name>
+										<Type>Integer</Type>
+										<FormControlExtension
+											i:nil="true" />
+										<DataField>ClassVersion</DataField>
 										<DataSource>DEVIntegCustomScriptVersion</DataSource>
 									</AxFormControl>
 									<AxFormControl xmlns=""
@@ -1561,6 +1650,15 @@ public class DEVIntegMessageTypeTableOutbound extends FormRun
 										<FormControlExtension
 											i:nil="true" />
 										<DataField>Comment</DataField>
+										<DataSource>DEVIntegCustomScriptVersion</DataSource>
+									</AxFormControl>
+									<AxFormControl xmlns=""
+										i:type="AxFormStringControl">
+										<Name>CustomScriptGrid_SystemMessage</Name>
+										<Type>String</Type>
+										<FormControlExtension
+											i:nil="true" />
+										<DataField>SystemMessage</DataField>
 										<DataSource>DEVIntegCustomScriptVersion</DataSource>
 									</AxFormControl>
 									<AxFormControl xmlns=""
