@@ -95,6 +95,12 @@ public class DEVIntegServiceExportLog extends common
 				<AxTableFieldGroupField>
 					<DataField>MethodName</DataField>
 				</AxTableFieldGroupField>
+				<AxTableFieldGroupField>
+					<DataField>Key1</DataField>
+				</AxTableFieldGroupField>
+				<AxTableFieldGroupField>
+					<DataField>Key2</DataField>
+				</AxTableFieldGroupField>
 			</Fields>
 		</AxTableFieldGroup>
 		<AxTableFieldGroup>
@@ -124,6 +130,12 @@ public class DEVIntegServiceExportLog extends common
 				</AxTableFieldGroupField>
 				<AxTableFieldGroupField>
 					<DataField>NumOfCalls</DataField>
+				</AxTableFieldGroupField>
+				<AxTableFieldGroupField>
+					<DataField>Key1</DataField>
+				</AxTableFieldGroupField>
+				<AxTableFieldGroupField>
+					<DataField>Key2</DataField>
 				</AxTableFieldGroupField>
 			</Fields>
 		</AxTableFieldGroup>
@@ -182,7 +194,7 @@ public class DEVIntegServiceExportLog extends common
 		<AxTableField xmlns=""
 			i:type="AxTableFieldString">
 			<Name>ContractData</Name>
-			<ExtendedDataType>Description1000</ExtendedDataType>
+			<ExtendedDataType>Notes</ExtendedDataType>
 			<HelpText>Input contract</HelpText>
 			<IgnoreEDTRelation>Yes</IgnoreEDTRelation>
 			<Label>Contract</Label>
@@ -214,6 +226,22 @@ public class DEVIntegServiceExportLog extends common
 			<ExtendedDataType>PositiveNumber</ExtendedDataType>
 			<IgnoreEDTRelation>Yes</IgnoreEDTRelation>
 			<Label>Calls</Label>
+		</AxTableField>
+		<AxTableField xmlns=""
+			i:type="AxTableFieldString">
+			<Name>Key1</Name>
+			<ExtendedDataType>NotesLine</ExtendedDataType>
+			<HelpText>Main key of the request, set by the service class</HelpText>
+			<IgnoreEDTRelation>Yes</IgnoreEDTRelation>
+			<Label>Key 1</Label>
+		</AxTableField>
+		<AxTableField xmlns=""
+			i:type="AxTableFieldString">
+			<Name>Key2</Name>
+			<ExtendedDataType>NotesLine</ExtendedDataType>
+			<HelpText>Second key of the request, set by the service class</HelpText>
+			<IgnoreEDTRelation>Yes</IgnoreEDTRelation>
+			<Label>Key 2</Label>
 		</AxTableField>
 	</Fields>
 	<FullTextIndexes />
