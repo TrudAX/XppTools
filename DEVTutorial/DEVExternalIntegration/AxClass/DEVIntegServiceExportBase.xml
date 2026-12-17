@@ -232,6 +232,27 @@ public class DEVIntegServiceExportBase
 ]]></Source>
 			</Method>
 			<Method>
+				<Name>setKey1</Name>
+				<Source><![CDATA[
+    /// Sets the main key of the request (for example the document number) on the service log, so the log can be filtered by it.
+    public void setKey1(NotesLine _key1)
+    {
+        integServiceExportLog.Key1 = _key1;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
+				<Name>setKey2</Name>
+				<Source><![CDATA[
+    public void setKey2(NotesLine _key2)
+    {
+        integServiceExportLog.Key2 = _key2;
+    }
+
+]]></Source>
+			</Method>
+			<Method>
 				<Name>findMessageType</Name>
 				<Source><![CDATA[
     protected DEVIntegMessageTypeService findMessageType(Object _contractClass)

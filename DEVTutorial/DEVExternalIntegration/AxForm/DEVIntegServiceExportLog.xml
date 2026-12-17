@@ -59,6 +59,12 @@ public class DEVIntegServiceExportLog extends FormRun
 					<DataField>EndDateTime</DataField>
 				</AxFormDataSourceField>
 				<AxFormDataSourceField>
+					<DataField>Key1</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
+					<DataField>Key2</DataField>
+				</AxFormDataSourceField>
+				<AxFormDataSourceField>
 					<DataField>MessageTypeServiceId</DataField>
 				</AxFormDataSourceField>
 				<AxFormDataSourceField>
@@ -317,6 +323,24 @@ public class DEVIntegServiceExportLog extends FormRun
 						<FormControlExtension
 							i:nil="true" />
 						<DataField>NumOfCalls</DataField>
+						<DataSource>DEVIntegServiceExportLog</DataSource>
+					</AxFormControl>
+					<AxFormControl xmlns=""
+						i:type="AxFormStringControl">
+						<Name>DetailsHeaderGroup_Key1</Name>
+						<Type>String</Type>
+						<FormControlExtension
+							i:nil="true" />
+						<DataField>Key1</DataField>
+						<DataSource>DEVIntegServiceExportLog</DataSource>
+					</AxFormControl>
+					<AxFormControl xmlns=""
+						i:type="AxFormStringControl">
+						<Name>DetailsHeaderGroup_Key2</Name>
+						<Type>String</Type>
+						<FormControlExtension
+							i:nil="true" />
+						<DataField>Key2</DataField>
 						<DataSource>DEVIntegServiceExportLog</DataSource>
 					</AxFormControl>
 				</Controls>
