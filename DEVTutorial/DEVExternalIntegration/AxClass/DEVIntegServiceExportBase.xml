@@ -236,7 +236,6 @@ public class DEVIntegServiceExportBase
 				<Source><![CDATA[
     /// <summary>
     /// Sets the main key of the request (for example the document number) on the service log, so the log can be filtered by it.
-    /// Saved by the final log update in processEndLog, without an additional update.
     /// </summary>
     public void setKey1(NotesLine _key1)
     {
@@ -248,9 +247,6 @@ public class DEVIntegServiceExportBase
 			<Method>
 				<Name>setKey2</Name>
 				<Source><![CDATA[
-    /// <summary>
-    /// Sets the second key of the request on the service log. Saved by the final log update in processEndLog.
-    /// </summary>
     public void setKey2(NotesLine _key2)
     {
         integServiceExportLog.Key2 = _key2;
